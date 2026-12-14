@@ -1,0 +1,6 @@
+{
+  "name": "ProtoLab Circuit Studio",
+  "description": "Interactive 2D/3D Breadboard & Digital Electronics Circuit Simulator with Real-Time Logic, Oscilloscope, Virtual Multimeter Probe, and Circuit Challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

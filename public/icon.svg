@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0B0F17"/>
+  <rect x="64" y="64" width="384" height="384" rx="56" fill="#131B29" stroke="#26334A" stroke-width="8"/>
+  <!-- Breadboard pins top & bottom -->
+  <g fill="#334155">
+    <rect x="132" y="108" width="24" height="36" rx="4"/>
+    <rect x="188" y="108" width="24" height="36" rx="4"/>
+    <rect x="244" y="108" width="24" height="36" rx="4"/>
+    <rect x="300" y="108" width="24" height="36" rx="4"/>
+    <rect x="356" y="108" width="24" height="36" rx="4"/>
+    <rect x="132" y="368" width="24" height="36" rx="4"/>
+    <rect x="188" y="368" width="24" height="36" rx="4"/>
+    <rect x="244" y="368" width="24" height="36" rx="4"/>
+    <rect x="300" y="368" width="24" height="36" rx="4"/>
+    <rect x="356" y="368" width="24" height="36" rx="4"/>
+  </g>
+  <!-- IC package body -->
+  <rect x="108" y="156" width="296" height="200" rx="20" fill="#1E293B" stroke="#F59E0B" stroke-width="8"/>
+  <!-- IC Notch -->
+  <path d="M108 228 A28 28 0 0 1 108 284" fill="#0B0F17"/>
+  <!-- Logic Pulse Wave inside IC -->
+  <path d="M148 284 L184 284 L184 220 L236 220 L236 284 L284 284 L284 220 L336 220 L336 284 L368 284" fill="none" stroke="#06B6D4" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Active LED dot -->
+  <circle cx="348" cy="186" r="14" fill="#F59E0B"/>
+</svg>
