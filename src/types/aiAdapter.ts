@@ -43,7 +43,6 @@ export interface TutorChatMessage {
     components: Array<Record<string, unknown>>;
     wires: Array<Record<string, unknown>>;
   };
-  suggestedMcadPrompt?: string;
   sources?: Array<{ title: string; uri: string }>;
 }
 

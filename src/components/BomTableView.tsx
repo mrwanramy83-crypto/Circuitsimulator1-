@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Layers, List, MousePointer2 } from 'lucide-react';
+import { AlertTriangle, Download, ExternalLink, FileSpreadsheet, Layers, List, MousePointer2, XCircle } from 'lucide-react';
 import {
   formatCapacitance,
   formatInductance,
@@ -7,9 +7,19 @@ import {
   getCatalogForComponent,
   getEffectiveLedVisual,
 } from '../data/components';
+import {
+  buildJlcpcbBomCsv,
+  buildJlcpcbCplCsv,
+  estimateBomTotalUsd,
+  getComponentSourcing,
+  isSafeExternalHttpsUrl,
+  runDatasheetCrossCheck,
+} from '../data/sourcingCatalog';
 import { buildXlsxBlob, downloadBlob } from '../engine/bomExport';
+import { syncPcbWithCircuit } from '../engine/pcb';
 import { slugifyFilename } from '../engine/shareExport';
-import { BreadboardComponent, SimulationSnapshot, Wire } from '../types/circuit';
+import { BreadboardComponent, CircuitProject, PcbDesign, SimulationSnapshot, Wire } from '../types/circuit';
+import { StudioLang } from '../types/studio';
 
 interface BomTableViewProps {
   projectName: string;
@@ -17,6 +27,8 @@ interface BomTableViewProps {
   wires: Wire[];
   snapshot: SimulationSnapshot;
   selectedId: string | null;
+  pcb?: PcbDesign;
+  lang?: StudioLang;
   onSelectAndView3D: (id: string) => void;
 }
 
@@ -26,8 +38,11 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
   wires,
   snapshot,
   selectedId,
+  pcb,
+  lang = 'en',
   onSelectAndView3D,
 }) => {
+  const isAr = lang === 'ar';
   const [groupedMode, setGroupedMode] = useState(true);
 
   const rows = useMemo(() => {
@@ -133,6 +148,8 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
         statusTone = 'text-red-400';
       }
 
+      const sourcing = getComponentSourcing(comp);
+
       return {
         comp,
         cat,
@@ -140,11 +157,25 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
         spec,
         rating,
         pkg,
+        sourcing,
         status,
         statusTone,
       };
     });
   }, [components, snapshot]);
+
+  const bomTotals = useMemo(() => estimateBomTotalUsd(components), [components]);
+
+  const datasheetWarnings = useMemo(() => {
+    const tempProj: CircuitProject = {
+      version: 1,
+      name: projectName,
+      dualBoard: false,
+      components,
+      wires,
+    };
+    return runDatasheetCrossCheck(tempProj).filter((i) => i.severity !== 'ok');
+  }, [projectName, components, wires]);
 
   const groupedRows = useMemo(() => {
     const map = new Map<
@@ -156,6 +187,11 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
         value: string;
         rating: string;
         pkg: string;
+        mpn: string;
+        lcsc: string;
+        unitPriceUsd: number;
+        datasheetUrl: string;
+        lcscUrl: string;
         qty: number;
         refs: string[];
         firstCompId: string;
@@ -175,6 +211,11 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
           value: r.spec,
           rating: r.rating,
           pkg: r.pkg,
+          mpn: r.sourcing.mpn,
+          lcsc: r.sourcing.lcsc,
+          unitPriceUsd: r.sourcing.unitPriceUsd,
+          datasheetUrl: r.sourcing.datasheetUrl,
+          lcscUrl: r.sourcing.lcscUrl,
           qty: 1,
           refs: [r.ref],
           firstCompId: r.comp.id,
@@ -240,14 +281,40 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
     downloadBlob(blob, `${slugifyFilename(projectName)}-bom.xlsx`);
   };
 
+  const handleExportJlcpcbBom = () => {
+    const csv = buildJlcpcbBomCsv(
+      groupedRows.map((g) => ({ value: g.value, refs: g.refs, pkg: g.pkg, lcsc: g.lcsc }))
+    );
+    downloadBlob(
+      new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+      `${slugifyFilename(projectName)}-jlcpcb-bom.csv`
+    );
+  };
+
+  const handleExportJlcpcbCpl = () => {
+    const tempProj: CircuitProject = {
+      version: 1,
+      name: projectName,
+      dualBoard: false,
+      components,
+      wires,
+    };
+    const resolvedPcb = pcb ?? syncPcbWithCircuit(undefined, tempProj);
+    const csv = buildJlcpcbCplCsv(resolvedPcb);
+    downloadBlob(
+      new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+      `${slugifyFilename(projectName)}-jlcpcb-cpl.csv`
+    );
+  };
+
   return (
     <div className="w-full h-full bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-auto p-4 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-4 pb-16">
+      <div className="max-w-7xl mx-auto space-y-4 pb-16">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">Bill of Materials (BOM)</h2>
-            <p className="text-xs opacity-70 font-mono-tech mt-0.5">
-              {projectName} · {groupedRows.length} Unique Line Items · {rows.length} Parts · {wires.length} Wires
+            <h2 className="text-base font-semibold">{isAr ? 'قائمة القطع والمصادر (BOM)' : 'Bill of Materials (BOM)'}</h2>
+            <p className="text-xs opacity-70 font-mono-tech tabular-nums mt-0.5">
+              {projectName} · {groupedRows.length} {isAr ? 'بند' : 'Unique'} · {rows.length} {isAr ? 'قطع' : 'Parts'} · {wires.length} {isAr ? 'أسلاك' : 'Wires'} · {isAr ? 'التكلفة التقديرية' : 'Est.'} ${bomTotals.totalUsd.toFixed(2)}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -279,7 +346,23 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
               className="min-h-[38px] px-3 py-1.5 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] text-xs font-semibold flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5 text-amber-500" />
-              Export CSV
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJlcpcbBom}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg studio-elevated hover:border-[var(--accent-primary)] border border-[var(--border-subtle)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-cyan-500" />
+              JLCPCB BOM
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJlcpcbCpl}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg studio-elevated hover:border-[var(--accent-primary)] border border-[var(--border-subtle)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-500" />
+              JLCPCB CPL
             </button>
             <button
               type="button"
@@ -292,38 +375,86 @@ export const BomTableView: React.FC<BomTableViewProps> = ({
           </div>
         </div>
 
+        {datasheetWarnings.length > 0 && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-1.5 text-xs">
+            <div className="font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>{isAr ? 'تنبيهات توافق أوراق البيانات (Datasheet)' : 'Datasheet Cross-Check Notices'}</span>
+            </div>
+            {datasheetWarnings.map((w) => (
+              <div key={w.id} className="flex items-start gap-2 opacity-90">
+                {w.severity === 'error' ? (
+                  <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                )}
+                <span>
+                  <strong className="font-semibold">{isAr ? w.titleAr : w.titleEn}:</strong>{' '}
+                  {isAr ? w.detailAr : w.detailEn}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="rounded-xl border border-[var(--border-subtle)] studio-surface overflow-hidden shadow-xl">
           <div className="overflow-x-auto">
             {groupedMode ? (
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-start border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] studio-elevated opacity-80 font-medium whitespace-nowrap">
                     <th className="py-2.5 px-3">Qty</th>
                     <th className="py-2.5 px-3">Designators</th>
                     <th className="py-2.5 px-3">Part Name</th>
                     <th className="py-2.5 px-3">Value</th>
-                    <th className="py-2.5 px-3">Tolerance / Rating</th>
+                    <th className="py-2.5 px-3">MPN</th>
+                    <th className="py-2.5 px-3">LCSC #</th>
+                    <th className="py-2.5 px-3">Unit $</th>
+                    <th className="py-2.5 px-3">Total $</th>
                     <th className="py-2.5 px-3">Package</th>
-                    <th className="py-2.5 px-3 text-right">Locate</th>
+                    <th className="py-2.5 px-3 text-end">Locate</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] font-mono-tech tabular-nums">
                   {groupedRows.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center opacity-60 font-sans">
-                        No components on board yet. Drag parts from the library onto the 3D workbench.
+                      <td colSpan={10} className="py-10 text-center opacity-60 font-sans">
+                        {isAr ? 'لا توجد مكونات على اللوحة بعد.' : 'No components on board yet. Drag parts from the library onto the 3D workbench.'}
                       </td>
                     </tr>
                   ) : (
                     groupedRows.map((g) => (
                       <tr key={g.key} className="hover:bg-slate-500/10 transition-colors">
                         <td className="py-2.5 px-3 font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{g.qty}×</td>
-                        <td className="py-2.5 px-3 font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">{g.refs.join(', ')}</td>
-                        <td className="py-2.5 px-3 font-sans font-medium whitespace-nowrap">{g.partName}</td>
+                        <td className="py-2.5 px-3 font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap" dir="ltr">{g.refs.join(', ')}</td>
+                        <td className="py-2.5 px-3 font-sans font-medium whitespace-nowrap">
+                          {g.partName}
+                          {isSafeExternalHttpsUrl(g.datasheetUrl) && (
+                            <a
+                              href={g.datasheetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="ms-1.5 text-[10.5px] text-[var(--accent-primary)] hover:underline inline-flex items-center gap-0.5"
+                            >
+                              PDF <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3 opacity-90 whitespace-nowrap">{g.value}</td>
-                        <td className="py-2.5 px-3 opacity-70 whitespace-nowrap">{g.rating}</td>
-                        <td className="py-2.5 px-3 text-[var(--accent-primary)] whitespace-nowrap">{g.pkg}</td>
-                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <td className="py-2.5 px-3 opacity-80 whitespace-nowrap" dir="ltr">{g.mpn}</td>
+                        <td className="py-2.5 px-3 whitespace-nowrap" dir="ltr">
+                          {isSafeExternalHttpsUrl(g.lcscUrl) && g.lcsc !== 'N/A' ? (
+                            <a href={g.lcscUrl} target="_blank" rel="noopener noreferrer" className="text-[var(--accent-primary)] hover:underline">
+                              {g.lcsc}
+                            </a>
+                          ) : (
+                            <span className="opacity-65">{g.lcsc}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 opacity-80 whitespace-nowrap">${g.unitPriceUsd.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 font-semibold whitespace-nowrap">${(g.unitPriceUsd * g.qty).toFixed(2)}</td>
+                        <td className="py-2.5 px-3 opacity-75 whitespace-nowrap">{g.pkg}</td>
+                        <td className="py-2.5 px-3 text-end whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => onSelectAndView3D(g.firstCompId)}

@@ -268,19 +268,24 @@ export async function parseImportedCircuitInput(rawText: string): Promise<Circui
 }
 
 export function slugifyFilename(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'circuit';
+  const cleaned = name
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'circuit';
 }
 
-export function downloadPngBlob(blob: Blob, projectName: string) {
+export function downloadPngBlob(blob: Blob, projectName: string, suffix = 'breadboard') {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${slugifyFilename(projectName)}-breadboard.png`;
+  a.download = `${slugifyFilename(projectName)}-${suffix}.png`;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2500);
 }
 
 export interface PngExportResult {
@@ -289,9 +294,97 @@ export interface PngExportResult {
   height: number;
 }
 
+export async function copyPngBlobToClipboard(blob: Blob): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    return false;
+  }
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface ShareCardOptions {
+  includeHeaderFrame?: boolean;
+  theme?: 'studio' | 'light';
+  subtitle?: string;
+}
+
+export async function composeCleanShareScreenshotPng(
+  rawPng: PngExportResult,
+  project: CircuitProject,
+  options: ShareCardOptions = {}
+): Promise<PngExportResult> {
+  const { includeHeaderFrame = true, theme = 'studio', subtitle } = options;
+  if (!includeHeaderFrame) return rawPng;
+
+  const imgUrl = URL.createObjectURL(rawPng.blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Failed to decode captured canvas'));
+      image.src = imgUrl;
+    });
+
+    const headerH = Math.max(88, Math.round(rawPng.height * 0.085));
+    const pad = Math.max(24, Math.round(rawPng.width * 0.018));
+    const outW = rawPng.width + pad * 2;
+    const outH = rawPng.height + headerH + pad * 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawPng;
+
+    const isLight = theme === 'light';
+    ctx.fillStyle = isLight ? '#F8FAFC' : '#0B0F17';
+    ctx.fillRect(0, 0, outW, outH);
+
+    // Subtle card border
+    ctx.strokeStyle = isLight ? '#CBD5E1' : '#1E293B';
+    ctx.lineWidth = Math.max(2, Math.round(outW * 0.0015));
+    ctx.strokeRect(pad * 0.5, pad * 0.5, outW - pad, outH - pad);
+
+    // Header bar
+    const titleSize = Math.max(26, Math.round(headerH * 0.36));
+    const metaSize = Math.max(16, Math.round(headerH * 0.22));
+    ctx.fillStyle = isLight ? '#0F172A' : '#F8FAFC';
+    ctx.font = `700 ${titleSize}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(project.name || 'Circuit Design', pad + 8, pad + headerH * 0.36);
+
+    const metaText =
+      subtitle ||
+      `${project.components.length} components · ${project.wires.length} wires · ${new Date().toLocaleDateString()}`;
+    ctx.fillStyle = isLight ? '#475569' : '#94A3B8';
+    ctx.font = `500 ${metaSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillText(metaText, pad + 8, pad + headerH * 0.72);
+
+    // Canvas image
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, pad, pad + headerH, rawPng.width, rawPng.height);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Failed to encode share PNG'))),
+        'image/png'
+      );
+    });
+    return { blob, width: outW, height: outH };
+  } finally {
+    URL.revokeObjectURL(imgUrl);
+  }
+}
+
 export async function exportSvgElementToHighResPng(
   svgEl: SVGSVGElement,
-  targetMinWidth = 2880
+  targetMinWidth = 2880,
+  backgroundColor = '#0B0F17'
 ): Promise<PngExportResult> {
   const rect = svgEl.getBoundingClientRect();
   const vb = svgEl.viewBox.baseVal;
@@ -328,7 +421,7 @@ export async function exportSvgElementToHighResPng(
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-    ctx.fillStyle = '#0B0F17';
+    ctx.fillStyle = backgroundColor;
     ctx.fillRect(0, 0, outW, outH);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';

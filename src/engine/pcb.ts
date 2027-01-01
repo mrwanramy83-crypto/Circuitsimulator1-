@@ -59,13 +59,23 @@ export interface PcbRatsnestWire {
   y2Mm: number;
 }
 
+export interface PcbDrcFix {
+  kind: 'auto_route' | 'nudge_inbounds' | 'flip_trace_layer' | 'widen_trace';
+  label: string;
+  componentId?: string;
+  traceId?: string;
+  targetWidthMm?: number;
+}
+
 export interface PcbDrcIssue {
   id: string;
   severity: 'error' | 'warning';
   title: string;
   detail: string;
+  hint?: string;
   xMm?: number;
   yMm?: number;
+  fix?: PcbDrcFix;
 }
 
 export const PCB_MASK_PALETTE: Record<
@@ -868,7 +878,7 @@ function segmentsIntersect(
 
 export function runPcbDrc(pcb: PcbDesign, project: CircuitProject): PcbDrcIssue[] {
   const issues: PcbDrcIssue[] = [];
-  const { pads } = getAllWorldPads(pcb, project);
+  const { pads, netInfo } = getAllWorldPads(pcb, project);
   const airwires = computePcbRatsnest(pcb, project);
 
   if (airwires.length > 0) {
@@ -876,9 +886,11 @@ export function runPcbDrc(pcb: PcbDesign, project: CircuitProject): PcbDrcIssue[
       id: 'drc-unrouted',
       severity: 'warning',
       title: `${airwires.length} Unrouted Airwire${airwires.length > 1 ? 's' : ''}`,
-      detail: 'Use Auto-Route or the Route Trace tool to complete all copper connections.',
+      detail: 'Incomplete copper connections remain on the board.',
+      hint: 'Run Auto-Route or draw traces manually to connect every ratsnest line.',
       xMm: airwires[0].x1Mm,
       yMm: airwires[0].y1Mm,
+      fix: { kind: 'auto_route', label: 'Auto-Route' },
     });
   }
 
@@ -894,9 +906,42 @@ export function runPcbDrc(pcb: PcbDesign, project: CircuitProject): PcbDrcIssue[
         id: `drc-edge-${pad.componentId}-${pad.pinIdx}`,
         severity: 'error',
         title: `Board Edge Clearance (${pad.refDes}.${pad.name})`,
-        detail: `Pad at (${pad.xMm.toFixed(1)}, ${pad.yMm.toFixed(1)})mm is outside or within 1.5mm of PCB edge.`,
+        detail: `Pad at (${pad.xMm.toFixed(1)}, ${pad.yMm.toFixed(1)})mm is within 1.5mm of PCB edge.`,
+        hint: 'Manufacturers require >= 1.5mm copper-to-edge margin before V-score or routing.',
         xMm: pad.xMm,
         yMm: pad.yMm,
+        fix: {
+          kind: 'nudge_inbounds',
+          label: 'Move Inbounds',
+          componentId: pad.componentId,
+        },
+      });
+    }
+  }
+
+  // Check thin power traces (< 0.45mm width on VCC/GND/power nets)
+  const powerNetIds = new Set<string>(netInfo.powerNets);
+  for (const [netId, name] of netInfo.netNames.entries()) {
+    if (/vcc|gnd|vdd|vss|5v|3v3|9v|12v|vin/i.test(name)) {
+      powerNetIds.add(netId);
+    }
+  }
+  for (const tr of pcb.traces) {
+    if (powerNetIds.has(tr.netId) && tr.widthMm < 0.45 && tr.points.length >= 2) {
+      issues.push({
+        id: `drc-thin-pwr-${tr.id}`,
+        severity: 'warning',
+        title: `Thin Power Trace (${tr.widthMm.toFixed(2)}mm)`,
+        detail: `Power net trace on ${tr.layer} may carry excess voltage drop or heat.`,
+        hint: 'Use >= 0.75mm (~30mil) for power and ground rails (IPC-2221 1oz Cu).',
+        xMm: tr.points[0].xMm,
+        yMm: tr.points[0].yMm,
+        fix: {
+          kind: 'widen_trace',
+          label: 'Widen 0.75mm',
+          traceId: tr.id,
+          targetWidthMm: 0.75,
+        },
       });
     }
   }
@@ -925,13 +970,20 @@ export function runPcbDrc(pcb: PcbDesign, project: CircuitProject): PcbDrcIssue[
         const key = `${tA.id}:${tB.id}`;
         if (!checkedPairs.has(key)) {
           checkedPairs.add(key);
+          const otherLayer = tB.layer === 'F.Cu' ? 'B.Cu' : 'F.Cu';
           issues.push({
             id: `drc-short-${i}-${j}`,
             severity: 'error',
             title: `Same-Layer Trace Short (${tA.layer})`,
-            detail: `Two traces from different nets cross on ${tA.layer} at (${hitPt.x.toFixed(1)}, ${hitPt.y.toFixed(1)})mm.`,
+            detail: `Crossing nets on ${tA.layer} at (${hitPt.x.toFixed(1)}, ${hitPt.y.toFixed(1)})mm.`,
+            hint: `Move one trace to ${otherLayer} to eliminate the copper short.`,
             xMm: hitPt.x,
             yMm: hitPt.y,
+            fix: {
+              kind: 'flip_trace_layer',
+              label: `Move to ${otherLayer}`,
+              traceId: tB.id,
+            },
           });
         }
       }

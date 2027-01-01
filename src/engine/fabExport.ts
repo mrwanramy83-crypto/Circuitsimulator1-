@@ -95,97 +95,21 @@ export function createZipArchive(files: Array<{ name: string; content: string | 
   return out;
 }
 
-const fmtGerber = (mm: number) => Math.round(mm * 10000);
+import {
+  generateManufacturingFiles,
+  GerberExportOptions,
+} from './pcbFabGerber';
 
-export function buildGerberZipBytes(project: CircuitProject): { bytes: Uint8Array; fileList: string[] } {
-  const pcb: PcbDesign = project.pcb ?? syncPcbWithCircuit(undefined, project);
-  const compMap = new Map(project.components.map((c) => [c.id, c]));
-
-  const buildCopperLayer = (layer: 'F.Cu' | 'B.Cu') => {
-    const lines = [
-      `G04 ProtoLab Studio RS-274X ${layer}*`,
-      '%FSLAX44Y44*%',
-      '%MOMM*%',
-      '%ADD10C,0.400*%',
-      '%ADD11C,0.750*%',
-      '%ADD12C,1.700*%',
-      '%ADD13R,1.700X1.700*%',
-    ];
-    // Pads (through-hole on both layers)
-    pcb.footprints.forEach((fp) => {
-      const comp = compMap.get(fp.componentId);
-      if (!comp) return;
-      const spec = getPcbFootprintSpec(comp);
-      const rad = (fp.rotationDeg * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      spec.pads.forEach((p) => {
-        const px = fp.xMm + p.dxMm * cos - p.dyMm * sin;
-        const py = fp.yMm + p.dxMm * sin + p.dyMm * cos;
-        lines.push(p.shape === 'rect' ? 'D13*' : 'D12*');
-        lines.push(`X${fmtGerber(px)}Y${fmtGerber(py)}D03*`);
-      });
-    });
-    // Traces
-    pcb.traces
-      .filter((t) => t.layer === layer)
-      .forEach((tr) => {
-        lines.push(tr.widthMm >= 0.6 ? 'D11*' : 'D10*');
-        tr.points.forEach((pt, idx) => {
-          lines.push(`X${fmtGerber(pt.xMm)}Y${fmtGerber(pt.yMm)}${idx === 0 ? 'D02*' : 'D01*'}`);
-        });
-      });
-    lines.push('M02*');
-    return lines.join('\n');
+export function buildGerberZipBytes(
+  project: CircuitProject,
+  options?: GerberExportOptions
+): { bytes: Uint8Array; fileList: string[] } {
+  const { files } = generateManufacturingFiles(project, options);
+  const archiveEntries = files.map((f) => ({ name: f.filename, content: f.content }));
+  return {
+    bytes: createZipArchive(archiveEntries),
+    fileList: files.map((f) => f.filename),
   };
-
-  const buildEdgeCuts = () => [
-    'G04 Board Outline Edge.Cuts*',
-    '%FSLAX44Y44*%',
-    '%MOMM*%',
-    '%ADD10C,0.150*%',
-    'D10*',
-    `X0Y0D02*`,
-    `X${fmtGerber(pcb.widthMm)}Y0D01*`,
-    `X${fmtGerber(pcb.widthMm)}Y${fmtGerber(pcb.heightMm)}D01*`,
-    `X0Y${fmtGerber(pcb.heightMm)}D01*`,
-    `X0Y0D01*`,
-    'M02*',
-  ].join('\n');
-
-  const buildExcellon = () => {
-    const lines = ['M48', 'METRIC,TZ', 'T1C0.900', 'T2C3.200', '%', 'T1'];
-    pcb.footprints.forEach((fp) => {
-      const comp = compMap.get(fp.componentId);
-      if (!comp) return;
-      const spec = getPcbFootprintSpec(comp);
-      const rad = (fp.rotationDeg * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      spec.pads.forEach((p) => {
-        const px = fp.xMm + p.dxMm * cos - p.dyMm * sin;
-        const py = fp.yMm + p.dxMm * sin + p.dyMm * cos;
-        lines.push(`X${px.toFixed(3)}Y${py.toFixed(3)}`);
-      });
-    });
-    lines.push('T2');
-    pcb.mountHoles.forEach((mh) => lines.push(`X${mh.xMm.toFixed(3)}Y${mh.yMm.toFixed(3)}`));
-    lines.push('M30');
-    return lines.join('\n');
-  };
-
-  const base = (project.name || 'protolab').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const files = [
-    { name: `${base}-F_Cu.gtl`, content: buildCopperLayer('F.Cu') },
-    { name: `${base}-B_Cu.gbl`, content: buildCopperLayer('B.Cu') },
-    { name: `${base}-F_Mask.gts`, content: buildCopperLayer('F.Cu') },
-    { name: `${base}-B_Mask.gbs`, content: buildCopperLayer('B.Cu') },
-    { name: `${base}-F_Silkscreen.gto`, content: `G04 Silkscreen ${base}*\n%FSLAX44Y44*%\n%MOMM*%\nM02*` },
-    { name: `${base}-Edge_Cuts.gm1`, content: buildEdgeCuts() },
-    { name: `${base}-PTH.drl`, content: buildExcellon() },
-  ];
-
-  return { bytes: createZipArchive(files), fileList: files.map((f) => f.name) };
 }
 
 /**

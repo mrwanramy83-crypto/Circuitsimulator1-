@@ -1,0 +1,117 @@
+[
+  {
+    "id": "led-blink",
+    "number": 1,
+    "titleAr": "ومضة LED",
+    "boardId": "uno",
+    "levelAr": "مبتدئ",
+    "durationAr": "3 دقائق",
+    "descriptionAr": "تشغيل وإطفاء LED متصل بالمنفذ الرقمي D13 باستخدام delay.",
+    "available": false,
+    "requiredWires": [],
+    "arduinoCode": ""
+  },
+  {
+    "id": "button-led",
+    "number": 2,
+    "titleAr": "زر يشغّل LED",
+    "boardId": "uno",
+    "levelAr": "مبتدئ",
+    "durationAr": "4 دقائق",
+    "descriptionAr": "قراءة حالة زر ضاغط مع مقاومة سحب وتشغيل مصباح LED.",
+    "available": false,
+    "requiredWires": [],
+    "arduinoCode": ""
+  },
+  {
+    "id": "knob-dimmer",
+    "number": 3,
+    "titleAr": "تعتيم بمقبض",
+    "boardId": "uno",
+    "levelAr": "مبتدئ",
+    "durationAr": "4 دقائق",
+    "descriptionAr": "التحكم بشدة إضاءة LED عبر إشارة PWM من المنفذ A0.",
+    "available": false,
+    "requiredWires": [],
+    "arduinoCode": ""
+  },
+  {
+    "id": "servo-knob",
+    "number": 4,
+    "titleAr": "servo يتبع المقبض",
+    "boardId": "uno",
+    "levelAr": "مبتدئ",
+    "durationAr": "5 دقائق",
+    "descriptionAr": "وصّل مقاومة متغيرة بالمنفذ التناظري A0 ومحرك سيرفو بالمنفذ D9، ثم حرّك المقبض ليدور الذراع بسلاسة من 0° إلى 180°.",
+    "available": true,
+    "requiredWires": [
+      {
+        "from": "pot_vcc",
+        "to": "uno_5v",
+        "color": "#dc2626",
+        "labelAr": "تغذية المقبض 5V",
+        "hintAr": "وصّل طرف VCC للمقبض بمنفذ 5V على لوحة Uno."
+      },
+      {
+        "from": "pot_gnd",
+        "to": "uno_gnd",
+        "color": "#1e293b",
+        "labelAr": "أرضي المقبض GND",
+        "hintAr": "وصّل طرف GND للمقبض بمنفذ GND على لوحة Uno."
+      },
+      {
+        "from": "pot_sig",
+        "to": "uno_a0",
+        "color": "#f59e0b",
+        "labelAr": "إشارة المقبض A0",
+        "hintAr": "وصّل الطرف الأوسط SIG للمقبض بالمنفذ التناظري A0."
+      },
+      {
+        "from": "srv_vcc",
+        "to": "uno_5v",
+        "color": "#ef4444",
+        "labelAr": "تغذية السيرفو 5V",
+        "hintAr": "وصّل السلك الأحمر VCC للسيرفو بمنفذ 5V."
+      },
+      {
+        "from": "srv_gnd",
+        "to": "uno_gnd",
+        "color": "#334155",
+        "labelAr": "أرضي السيرفو GND",
+        "hintAr": "وصّل السلك البني/الأسود GND للسيرفو بمنفذ GND."
+      },
+      {
+        "from": "srv_sig",
+        "to": "uno_d9",
+        "color": "#eab308",
+        "labelAr": "إشارة السيرفو D9",
+        "hintAr": "وصّل السلك الأصفر SIG للسيرفو بمنفذ PWM الرقمي D9 (~9)."
+      }
+    ],
+    "arduinoCode": "#include <Servo.h> // تضمين مكتبة التحكم بمحرك السيرفو\n\nServo myServo;           // إنشاء كائن السيرفو\nconst int potPin = A0;   // منفذ قراءة المقبض (المقاومة المتغيرة)\nconst int servoPin = 9;  // منفذ إشارة PWM للسيرفو\n\nvoid setup() {\n  myServo.attach(servoPin); // ربط السيرفو بالمنفذ D9\n  Serial.begin(9600);       // بدء الاتصال التسلسلي للمراقبة\n}\n\nvoid loop() {\n  // قراءة قيمة المقبض التناظرية (من 0 إلى 1023)\n  int potValue = analogRead(potPin);\n\n  // تحويل القراءة إلى زاوية حركة السيرفو (من 0° إلى 180°)\n  int angle = map(potValue, 0, 1023, 0, 180);\n\n  // توجيه ذراع السيرفو إلى الزاوية المحسوبة\n  myServo.write(angle);\n\n  // طباعة القراءة على مراقب المنفذ التسلسلي\n  Serial.print(\"ADC: \");\n  Serial.print(potValue);\n  Serial.print(\"  |  الزاوية: \");\n  Serial.println(angle);\n\n  delay(15); // مهلة قصيرة لاستقرار حركة المحرك\n}"
+  },
+  {
+    "id": "parking-sensor",
+    "number": 5,
+    "titleAr": "حساس ركن",
+    "boardId": "uno",
+    "levelAr": "متوسط",
+    "durationAr": "7 دقائق",
+    "descriptionAr": "قياس المسافة بحساس الموجات فوق الصوتية وتنبيه صوتي تدريجي.",
+    "available": false,
+    "requiredWires": [],
+    "arduinoCode": ""
+  },
+  {
+    "id": "night-light",
+    "number": 6,
+    "titleAr": "إضاءة ليلية",
+    "boardId": "uno",
+    "levelAr": "متوسط",
+    "durationAr": "6 دقائق",
+    "descriptionAr": "تشغيل إضاءة تلقائية عند انخفاض قراءة حساس الضوء LDR.",
+    "available": false,
+    "requiredWires": [],
+    "arduinoCode": ""
+  }
+]

@@ -16,21 +16,20 @@ interface ChatTutorTabProps {
   protoConfig: ProtoBoardConfig;
   aiConfig: UniversalAiConfig;
   onApplyCircuit: (payload: AiGeneratedCircuitPayload, replaceExisting: boolean) => void;
-  onOpenMcadWithPrompt: (prompt: string) => void;
   onSwitchToStudio: () => void;
 }
 
 const QUICK_PROMPTS_EN = [
   'Build a 555 blinking LED circuit with 330 ohm resistor',
   'Explain how the 74LS02 NOR SR Latch stores 1 bit',
-  'Design a 4WD obstacle avoiding Arduino rover + MCAD shell',
+  'Design a 4WD obstacle avoiding Arduino rover circuit',
   'Check why my 7-segment display needs a 74LS48 decoder',
 ];
 
 const QUICK_PROMPTS_AR = [
   'صمم دارة مؤقت NE555 لوميض LED مع مقاومة حماية',
   'اشرح كيف يعمل قلاب 74LS02 SR لحفظ البت',
-  'ابني روبوت يتجنب العقبات مع هيكل MCAD للطباعة',
+  'ابني دارة روبوت يتجنب العقبات باستخدام Arduino',
   'ما فائدة مفكك 74LS48 مع شاشة السبع قطع؟',
 ];
 
@@ -40,7 +39,6 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
   protoConfig,
   aiConfig,
   onApplyCircuit,
-  onOpenMcadWithPrompt,
   onSwitchToStudio,
 }) => {
   const isAr = lang === 'ar';
@@ -56,8 +54,8 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
       timestamp: Date.now(),
       providerUsed: aiConfig.provider,
       text: isAr
-        ? 'مرحباً بك في المعلم الهندسي الذكي لـ CircuitForge 3D! اسألني عن أي دائرة إلكترونية، تحليل أخطاء التوصيل، أو اطلب مني بناء دارة وتصميم هيكل MCAD ثلاثي الأبعاد.'
-        : 'Welcome to CircuitForge 3D AI Tutor! Ask circuit theory questions, debug wiring or logic gates, or request an automated circuit & printable MCAD chassis build.',
+        ? 'مرحباً بك في المعلم الهندسي الذكي لمارو لاب (Maro Lab)! اسألني عن أي دائرة إلكترونية، تحليل أخطاء التوصيل، أو اطلب مني بناء دارة جاهزة.'
+        : 'Welcome to Maro Lab 3D AI Tutor! Ask circuit theory questions, debug wiring or logic gates, or request an automated circuit build.',
     },
   ]);
 
@@ -171,7 +169,6 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
         reply?: string;
         providerUsed?: TutorChatMessage['providerUsed'];
         agentQuestion?: TutorChatMessage['agentQuestion'];
-        suggestedMcadPrompt?: string;
       };
 
       let generatedCircuit: TutorChatMessage['suggestedCircuit'] | undefined;
@@ -209,7 +206,6 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
           providerUsed: data.providerUsed ?? aiConfig.provider,
           agentQuestion: data.agentQuestion,
           suggestedCircuit: generatedCircuit,
-          suggestedMcadPrompt: data.suggestedMcadPrompt,
         },
       ]);
     } catch {
@@ -246,7 +242,7 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
           </div>
           <div>
             <h2 className="font-display text-sm font-bold">
-              {isAr ? 'المعلم الهندسي الذكي ووكيل البناء 3D' : 'CircuitForge 3D AI Tutor & Agent'}
+              {isAr ? 'المعلم الهندسي الذكي ووكيل البناء 3D' : 'Maro Lab 3D AI Tutor & Agent'}
             </h2>
             <p className="text-[11px] opacity-70">
               {isAr
@@ -369,19 +365,6 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
                   </div>
                 )}
 
-                {msg.suggestedMcadPrompt && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenMcadWithPrompt(msg.suggestedMcadPrompt!)}
-                      className="px-3 py-1.5 rounded-lg studio-elevated border border-[var(--accent-primary)] text-[var(--accent-primary)] text-xs font-semibold flex items-center gap-1.5"
-                    >
-                      <Box className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'فتح استوديو MCAD 3D' : 'Open in MCAD 3D Studio'}</span>
-                    </button>
-                  </div>
-                )}
-
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="rounded-xl studio-surface border border-[var(--border-subtle)] p-2.5 flex flex-col gap-1">
                     <span className="text-[10px] font-semibold text-emerald-500">
@@ -443,7 +426,7 @@ export const ChatTutorTab: React.FC<ChatTutorTabProps> = ({
                   : 'Transcribing voice...'
                 : isAr
                 ? 'اسأل المعلم الذكي أو اكتب رقم قطعة للبحث عن Datasheet...'
-                : 'Ask CircuitForge Tutor or enter part number for Datasheet lookup...'
+                : 'Ask Maro Lab Tutor or enter part number for Datasheet lookup...'
             }
             className="flex-1 rounded-xl studio-inset border border-[var(--border-subtle)] focus:border-[var(--accent-primary)] px-3.5 py-2 text-xs focus:outline-none min-w-0"
           />

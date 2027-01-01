@@ -69,9 +69,16 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
 
     case 'IC_74LS02': {
       const gates: Array<[number, number, number]> = [[1, 2, 0], [4, 5, 3], [7, 8, 9], [10, 11, 12]];
-      for (const [ia, ib, iy] of gates) {
-        out(iy, !(readLogic(ia, false) || readLogic(ib, false)));
+      let nextBits = mem.latchBits ?? 0;
+      for (let g = 0; g < gates.length; g++) {
+        const [ia, ib, iy] = gates[g];
+        const bit = 1 << g;
+        const y = pass === 0 ? Boolean(nextBits & bit) : !(readLogic(ia, false) || readLogic(ib, false));
+        out(iy, y);
+        if (y) nextBits |= bit;
+        else nextBits &= ~bit;
       }
+      if (pass === lastPass) mem.latchBits = nextBits;
       break;
     }
 
@@ -614,11 +621,30 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
       const duty = Math.max(0.05, Math.min(0.95, (comp.props.pwmDutyPct ?? 52) / 100));
 
       let outHigh = false;
+      let rcCapV = vLow;
+      const vThird = vLow + (vHigh - vLow) / 3;
+      const vTwoThird = vLow + ((vHigh - vLow) * 2) / 3;
+
       if (!resetHigh) {
         outHigh = false;
+        rcCapV = vLow;
       } else if (mode === 'astable' || mode === 'pwm') {
         const threshDuty = mode === 'pwm' ? duty : 0.52;
         outHigh = mem.timerPhase < threshDuty;
+        if (outHigh) {
+          const frac = mem.timerPhase / Math.max(0.01, threshDuty);
+          // Exponential RC charging curve from 1/3 VCC toward 2/3 VCC
+          const expCurve = (1 - Math.exp(-1.1 * frac)) / (1 - Math.exp(-1.1));
+          rcCapV = vThird + (vTwoThird - vThird) * expCurve;
+        } else {
+          const frac = (mem.timerPhase - threshDuty) / Math.max(0.01, 1 - threshDuty);
+          // Exponential RC discharge curve from 2/3 VCC toward 1/3 VCC
+          const expCurve = (1 - Math.exp(-1.1 * frac)) / (1 - Math.exp(-1.1));
+          rcCapV = vTwoThird - (vTwoThird - vThird) * expCurve;
+        }
+        // Provide weak analog capacitor voltage on Pin 2 (TRIG) & Pin 6 (THRES) for oscilloscope visualization
+        drivePin(1, rcCapV, false);
+        drivePin(5, rcCapV, false);
       } else {
         const trigHigh = readLogic(1, true);
         if (pass === 0 && advanceClocks && mem.prevTrigHigh && !trigHigh) {
@@ -626,6 +652,11 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
         }
         if (pass === lastPass) mem.prevTrigHigh = trigHigh;
         outHigh = mem.monoRemainingMs > 0 || (trigV !== null && trigV < 1.67 && (thresV === null || thresV < 3.33));
+        if (mem.monoRemainingMs > 0) {
+          const totalMono = Math.max(100, comp.props.monostablePulseMs ?? 1800);
+          const frac = Math.max(0, Math.min(1, 1 - mem.monoRemainingMs / totalMono));
+          drivePin(5, vLow + (vTwoThird - vLow) * frac, false);
+        }
       }
       mem.timerOut = outHigh;
       out(2, outHigh);
@@ -635,7 +666,9 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
     case 'LM556': {
       const mode = comp.props.timerMode ?? 'astable';
       const duty = Math.max(0.05, Math.min(0.95, (comp.props.pwmDutyPct ?? 52) / 100));
-      // Timer 1: 1RST=3, 1OUT=4, 1TRIG=5
+      const vThird = vLow + (vHigh - vLow) / 3;
+      const vTwoThird = vLow + ((vHigh - vLow) * 2) / 3;
+      // Timer 1: 1RST=3, 1OUT=4, 1TRIG=5, 1THRES=1
       const rst1 = readLogic(3, true);
       let out1 = false;
       if (rst1) {
@@ -648,12 +681,17 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
           out1 = mem.monoRemainingMs > 0;
         } else {
           out1 = mem.timerPhase < duty;
+          const rc1 = out1
+            ? vThird + ((vTwoThird - vThird) * mem.timerPhase) / Math.max(0.01, duty)
+            : vTwoThird - ((vTwoThird - vThird) * (mem.timerPhase - duty)) / Math.max(0.01, 1 - duty);
+          drivePin(5, rc1, false);
+          drivePin(1, rc1, false);
         }
       }
       mem.timerOut = out1;
       out(4, out1);
 
-      // Timer 2: 2TRIG=7, 2OUT=8, 2RST=9
+      // Timer 2: 2TRIG=7, 2OUT=8, 2RST=9, 2THRES=11
       const rst2 = readLogic(9, true);
       let out2 = false;
       if (rst2) {
@@ -665,7 +703,13 @@ export function evaluateDigitalOrAnalogIc(ctx: IcEvalContext): void {
           if (pass === lastPass) mem.prevTrigHigh2 = trig2;
           out2 = (mem.monoRemainingMs2 ?? 0) > 0;
         } else {
-          out2 = (mem.timerPhase2 ?? 0) < duty;
+          const p2 = mem.timerPhase2 ?? 0;
+          out2 = p2 < duty;
+          const rc2 = out2
+            ? vThird + ((vTwoThird - vThird) * p2) / Math.max(0.01, duty)
+            : vTwoThird - ((vTwoThird - vThird) * (p2 - duty)) / Math.max(0.01, 1 - duty);
+          drivePin(7, rc2, false);
+          drivePin(11, rc2, false);
         }
       }
       mem.timerOut2 = out2;

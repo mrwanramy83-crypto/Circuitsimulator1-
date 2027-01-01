@@ -1,14 +1,9 @@
 import { BreadboardComponent, CircuitProject, NetLabel, SolderBridge, Wire } from './circuit';
+import type { VoicePackId } from '../engine/maroVoice';
 
-export type StudioTheme =
-  | 'dark-workbench'
-  | 'dark-lab'
-  | 'light-schematic'
-  | 'midnight-blueprint'
-  | 'high-contrast'
-  | 'oled-black';
+export type StudioTheme = 'maro-cat';
 
-export type UiStyleMode = 'vscode' | 'windows11' | 'chrome';
+export type UiStyleMode = 'maro';
 export type UiDensityMode = 'compact' | 'standard' | 'comfortable';
 
 export interface WorkbenchLayoutSettings {
@@ -19,8 +14,8 @@ export interface WorkbenchLayoutSettings {
 }
 
 export type StudioLang = 'en' | 'ar';
-export type StudioPage = 'home' | 'projects' | 'templates' | 'studio';
-export type StudioWorkspaceMode = '3d' | 'solder' | 'pcb' | 'schematic' | 'kl31001' | 'mcad' | 'arena' | 'bom' | '2d';
+export type StudioPage = 'home' | 'builder' | 'projects' | 'templates' | 'robotics' | 'kl31001' | 'interactive-lab' | 'virtual-lab' | 'guides' | 'studio';
+export type StudioWorkspaceMode = '3d' | 'solder' | 'pcb' | 'schematic' | 'arena' | 'bom' | '2d';
 export type PrimaryDockTab = 'chat' | 'files' | 'studio';
 export type PanelId = 'library' | 'inspector' | 'instruments';
 export type DockMode = 'left' | 'right' | 'bottom' | 'float';
@@ -59,446 +54,49 @@ export interface ColorThemeConfig {
   ledGlowScale: number;
 }
 
-export interface ProThemePack {
-  id: string;
-  name: string;
-  nameAr: string;
-  family: 'VS Code' | 'Windows 11' | 'Google Chrome';
-  isLight: boolean;
-  baseTheme: Exclude<StudioTheme, 'dark-lab'>;
-  recommendedStyle: UiStyleMode;
-  colors: ColorThemeConfig;
-}
-
-export const THEME_COLOR_DEFAULTS: Record<Exclude<StudioTheme, 'dark-lab'>, ColorThemeConfig> = {
-  'dark-workbench': {
-    accentHex: '#007ACC',
-    panelBgHex: '#252526',
-    canvasBgHex: '#181818',
-    chromeFrameHex: '#1F1F23',
-    borderHex: '#2D2D30',
-    viewportBgHex: '#11151C',
-    gridLineHex: '#2A2D32',
-    breadboardBodyHex: '#E5E0D6',
-    railPlusHex: '#EF4444',
-    railMinusHex: '#3B82F6',
-    signalHighHex: '#10B981',
-    signalLowHex: '#64748B',
-    signalFloatingHex: '#F59E0B',
-    ledGlowScale: 1.0,
-  },
-  'light-schematic': {
-    accentHex: '#0067C0',
-    panelBgHex: '#FFFFFF',
-    canvasBgHex: '#F3F3F3',
-    chromeFrameHex: '#DEE1E6',
-    borderHex: '#DCE2EA',
-    viewportBgHex: '#DCE4EE',
-    gridLineHex: '#B6C2D1',
-    breadboardBodyHex: '#EBEFF4',
-    railPlusHex: '#DC2626',
-    railMinusHex: '#2563EB',
-    signalHighHex: '#059669',
-    signalLowHex: '#475569',
-    signalFloatingHex: '#D97706',
-    ledGlowScale: 1.0,
-  },
-  'midnight-blueprint': {
-    accentHex: '#2F81F7',
-    panelBgHex: '#161B22',
-    canvasBgHex: '#0D1117',
-    chromeFrameHex: '#0A0E14',
-    borderHex: '#30363D',
-    viewportBgHex: '#090D13',
-    gridLineHex: '#21262D',
-    breadboardBodyHex: '#E8EEF5',
-    railPlusHex: '#F43F5E',
-    railMinusHex: '#38BDF8',
-    signalHighHex: '#34D399',
-    signalLowHex: '#60A5FA',
-    signalFloatingHex: '#FBBF24',
-    ledGlowScale: 1.15,
-  },
-  'high-contrast': {
-    accentHex: '#FACC15',
-    panelBgHex: '#0A0A0C',
-    canvasBgHex: '#000000',
-    chromeFrameHex: '#000000',
-    borderHex: '#6FC3DF',
-    viewportBgHex: '#040406',
-    gridLineHex: '#3F3F46',
-    breadboardBodyHex: '#FFFFFF',
-    railPlusHex: '#FF2E2E',
-    railMinusHex: '#2E8BFF',
-    signalHighHex: '#4ADE80',
-    signalLowHex: '#A1A1AA',
-    signalFloatingHex: '#FACC15',
-    ledGlowScale: 1.25,
-  },
-  'oled-black': {
-    accentHex: '#06B6D4',
-    panelBgHex: '#090C12',
-    canvasBgHex: '#000000',
-    chromeFrameHex: '#04060A',
-    borderHex: '#1F2937',
-    viewportBgHex: '#020408',
-    gridLineHex: '#1E293B',
-    breadboardBodyHex: '#EAE7DF',
-    railPlusHex: '#EF4444',
-    railMinusHex: '#3B82F6',
-    signalHighHex: '#10B981',
-    signalLowHex: '#475569',
-    signalFloatingHex: '#F59E0B',
-    ledGlowScale: 1.2,
-  },
+/**
+ * Exact palette extracted from the geometric cyber cat-face site icon:
+ * Obsidian background (#0C0D11), deep slate-teal surfaces (#12181D / #16272E),
+ * teal hairline borders (#203942), ice-white text (#F3FAFB), cool mist silver (#A2BCC3),
+ * and electric cyan glow (#1FD2E7 / #65D4E6 / #0EBBE1).
+ */
+export const CAT_THEME_COLORS: ColorThemeConfig = {
+  accentHex: '#1FD2E7',
+  chromeFrameHex: '#080A0D',
+  panelBgHex: '#12181D',
+  canvasBgHex: '#0C0D11',
+  borderHex: '#203942',
+  viewportBgHex: '#090B0F',
+  gridLineHex: '#1B3B44',
+  breadboardBodyHex: '#E5ECF0',
+  railPlusHex: '#EF4444',
+  railMinusHex: '#0EBBE1',
+  signalHighHex: '#2DD4BF',
+  signalLowHex: '#6396A0',
+  signalFloatingHex: '#F59E0B',
+  ledGlowScale: 1.15,
 };
 
-export const PRO_THEME_PACKS: ProThemePack[] = [
-  // === GOOGLE CHROME SIGNATURE THEMES ===
-  {
-    id: 'chrome-forest-green',
-    name: 'Chrome Forest Green',
-    nameAr: 'كروم الأخضر الغابي',
-    family: 'Google Chrome',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#34D399',
-      chromeFrameHex: '#14452F',
-      panelBgHex: '#193D2C',
-      canvasBgHex: '#102B1E',
-      borderHex: '#275E44',
-      viewportBgHex: '#0C2117',
-      gridLineHex: '#214E39',
-    },
-  },
-  {
-    id: 'chrome-mint-sage',
-    name: 'Chrome Mint Sage (Light)',
-    nameAr: 'كروم النعناعي الفاتح',
-    family: 'Google Chrome',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['light-schematic'],
-      accentHex: '#188038',
-      chromeFrameHex: '#C7E3CF',
-      panelBgHex: '#FFFFFF',
-      canvasBgHex: '#EAF4ED',
-      borderHex: '#BDD9C6',
-      viewportBgHex: '#D8EADF',
-      gridLineHex: '#A7CCB3',
-    },
-  },
-  {
-    id: 'chrome-crisp-light',
-    name: 'Chrome Classic Light',
-    nameAr: 'كروم الكلاسيكي الفاتح',
-    family: 'Google Chrome',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['light-schematic'],
-      accentHex: '#1A73E8',
-      chromeFrameHex: '#D3E3FD',
-      panelBgHex: '#FFFFFF',
-      canvasBgHex: '#EDF2FA',
-      borderHex: '#D2DAE6',
-      viewportBgHex: '#E1E7F0',
-      gridLineHex: '#BDC5D1',
-    },
-  },
-  {
-    id: 'chrome-rose-blush',
-    name: 'Chrome Rose Blossom',
-    nameAr: 'كروم الوردي الفاتح',
-    family: 'Google Chrome',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['light-schematic'],
-      accentHex: '#C2185B',
-      chromeFrameHex: '#F7D2E0',
-      panelBgHex: '#FFFFFF',
-      canvasBgHex: '#FDF2F6',
-      borderHex: '#ECC7D5',
-      viewportBgHex: '#F3E3EA',
-      gridLineHex: '#DFB6C7',
-    },
-  },
-  {
-    id: 'chrome-lavender-mist',
-    name: 'Chrome Lavender Mist',
-    nameAr: 'كروم الخزامى الفاتح',
-    family: 'Google Chrome',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['light-schematic'],
-      accentHex: '#6D28D9',
-      chromeFrameHex: '#E0D4FC',
-      panelBgHex: '#FFFFFF',
-      canvasBgHex: '#F4F0FD',
-      borderHex: '#D8CEF2',
-      viewportBgHex: '#E6E0F5',
-      gridLineHex: '#C2B7DF',
-    },
-  },
-  {
-    id: 'chrome-slate-dark',
-    name: 'Chrome Material Dark',
-    nameAr: 'كروم المادي الداكن',
-    family: 'Google Chrome',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#8AB4F8',
-      chromeFrameHex: '#202124',
-      panelBgHex: '#292A2D',
-      canvasBgHex: '#202124',
-      borderHex: '#3C4043',
-      viewportBgHex: '#17181B',
-      gridLineHex: '#35363A',
-    },
-  },
-  {
-    id: 'chrome-cobalt-ocean',
-    name: 'Chrome Cobalt Ocean',
-    nameAr: 'كروم الأزرق المحيطي',
-    family: 'Google Chrome',
-    isLight: false,
-    baseTheme: 'midnight-blueprint',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['midnight-blueprint'],
-      accentHex: '#60A5FA',
-      chromeFrameHex: '#17325E',
-      panelBgHex: '#162847',
-      canvasBgHex: '#0F1D36',
-      borderHex: '#284575',
-      viewportBgHex: '#0B1629',
-      gridLineHex: '#1E365C',
-    },
-  },
-  {
-    id: 'chrome-teal-horizon',
-    name: 'Chrome Deep Teal',
-    nameAr: 'كروم الفيروزي العميق',
-    family: 'Google Chrome',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#2DD4BF',
-      chromeFrameHex: '#0F4552',
-      panelBgHex: '#123842',
-      canvasBgHex: '#0C2830',
-      borderHex: '#1F5663',
-      viewportBgHex: '#081D24',
-      gridLineHex: '#194552',
-    },
-  },
-  {
-    id: 'chrome-amber-warm',
-    name: 'Chrome Espresso Amber',
-    nameAr: 'كروم الكهرماني الدافئ',
-    family: 'Google Chrome',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'chrome',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#FBBF24',
-      chromeFrameHex: '#472B12',
-      panelBgHex: '#362210',
-      canvasBgHex: '#26170A',
-      borderHex: '#593A1E',
-      viewportBgHex: '#1C1107',
-      gridLineHex: '#452C16',
-    },
-  },
-
-  // === VS CODE WORKBENCH THEMES ===
-  {
-    id: 'vscode-dark-plus',
-    name: 'VS Code Dark+',
-    nameAr: 'VS Code داكن+',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'vscode',
-    colors: { ...THEME_COLOR_DEFAULTS['dark-workbench'] },
-  },
-  {
-    id: 'vscode-dracula',
-    name: 'Dracula Official',
-    nameAr: 'دراكولا الاحترافي',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'midnight-blueprint',
-    recommendedStyle: 'vscode',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['midnight-blueprint'],
-      accentHex: '#BD93F9',
-      chromeFrameHex: '#191A21',
-      panelBgHex: '#282A36',
-      canvasBgHex: '#21222C',
-      borderHex: '#44475A',
-      viewportBgHex: '#191A21',
-      gridLineHex: '#343746',
-      signalHighHex: '#50FA7B',
-    },
-  },
-  {
-    id: 'vscode-monokai-pro',
-    name: 'Monokai Pro',
-    nameAr: 'مونوكاي برو',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'vscode',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#FFD866',
-      chromeFrameHex: '#19181A',
-      panelBgHex: '#2D2A2E',
-      canvasBgHex: '#221F22',
-      borderHex: '#403E41',
-      viewportBgHex: '#19181A',
-      gridLineHex: '#363338',
-      signalHighHex: '#A9DC76',
-    },
-  },
-  {
-    id: 'vscode-nord',
-    name: 'Nord Polar Night',
-    nameAr: 'نورد القطبي',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'midnight-blueprint',
-    recommendedStyle: 'vscode',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['midnight-blueprint'],
-      accentHex: '#88C0D0',
-      chromeFrameHex: '#242933',
-      panelBgHex: '#2E3440',
-      canvasBgHex: '#242933',
-      borderHex: '#3B4252',
-      viewportBgHex: '#1D222B',
-      gridLineHex: '#3B4252',
-      signalHighHex: '#A3BE8C',
-    },
-  },
-  {
-    id: 'vscode-tokyo-night',
-    name: 'Tokyo Night',
-    nameAr: 'ليل طوكيو',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'midnight-blueprint',
-    recommendedStyle: 'vscode',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['midnight-blueprint'],
-      accentHex: '#7AA2F7',
-      chromeFrameHex: '#13141C',
-      panelBgHex: '#1A1B26',
-      canvasBgHex: '#16161E',
-      borderHex: '#292E42',
-      viewportBgHex: '#11121A',
-      gridLineHex: '#24283B',
-      signalHighHex: '#9ECE6A',
-    },
-  },
-  {
-    id: 'github-dark-dimmed',
-    name: 'GitHub Dark Studio',
-    nameAr: 'جيت هب المظلم',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'midnight-blueprint',
-    recommendedStyle: 'vscode',
-    colors: { ...THEME_COLOR_DEFAULTS['midnight-blueprint'] },
-  },
-  {
-    id: 'oled-obsidian',
-    name: 'OLED Pitch Obsidian',
-    nameAr: 'أسود OLED عميق',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'oled-black',
-    recommendedStyle: 'vscode',
-    colors: { ...THEME_COLOR_DEFAULTS['oled-black'] },
-  },
-  {
-    id: 'vscode-hc-black',
-    name: 'VS Code High Contrast',
-    nameAr: 'تباين فائق الاحترافي',
-    family: 'VS Code',
-    isLight: false,
-    baseTheme: 'high-contrast',
-    recommendedStyle: 'vscode',
-    colors: { ...THEME_COLOR_DEFAULTS['high-contrast'] },
-  },
-
-  // === WINDOWS 11 FLUENT MICA / ACRYLIC ===
-  {
-    id: 'win11-mica-light',
-    name: 'Windows 11 Mica Light',
-    nameAr: 'ويندوز 11 فاتح (Mica)',
-    family: 'Windows 11',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'windows11',
-    colors: { ...THEME_COLOR_DEFAULTS['light-schematic'] },
-  },
-  {
-    id: 'win11-warm-sand',
-    name: 'Windows 11 Sun Valley Sand',
-    nameAr: 'ويندوز 11 الرملي الدافئ',
-    family: 'Windows 11',
-    isLight: true,
-    baseTheme: 'light-schematic',
-    recommendedStyle: 'windows11',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['light-schematic'],
-      accentHex: '#B45309',
-      chromeFrameHex: '#EFE6D8',
-      panelBgHex: '#FFFDF9',
-      canvasBgHex: '#F7F1E8',
-      borderHex: '#E5DAC8',
-      viewportBgHex: '#ECE3D4',
-      gridLineHex: '#D2C5AF',
-    },
-  },
-  {
-    id: 'win11-night-acrylic',
-    name: 'Windows 11 Dark Acrylic',
-    nameAr: 'ويندوز 11 داكن (Acrylic)',
-    family: 'Windows 11',
-    isLight: false,
-    baseTheme: 'dark-workbench',
-    recommendedStyle: 'windows11',
-    colors: {
-      ...THEME_COLOR_DEFAULTS['dark-workbench'],
-      accentHex: '#4CC2FF',
-      chromeFrameHex: '#1A1A1A',
-      panelBgHex: '#202020',
-      canvasBgHex: '#141414',
-      borderHex: '#333333',
-      viewportBgHex: '#101318',
-      gridLineHex: '#2A2E35',
-    },
-  },
-];
+/**
+ * Light (frosted ice) counterpart derived from the bright white & cyan facets
+ * of the geometric cat-face logo — preserves brand identity with crisp contrast.
+ */
+export const CAT_LIGHT_THEME_COLORS: ColorThemeConfig = {
+  accentHex: '#0891B2',
+  chromeFrameHex: '#E5EEF2',
+  panelBgHex: '#FFFFFF',
+  canvasBgHex: '#F1F6F8',
+  borderHex: '#C8DCE3',
+  viewportBgHex: '#E8F0F4',
+  gridLineHex: '#BFD4DC',
+  breadboardBodyHex: '#F6F8F9',
+  railPlusHex: '#DC2626',
+  railMinusHex: '#0284C7',
+  signalHighHex: '#0D9488',
+  signalLowHex: '#64748B',
+  signalFloatingHex: '#D97706',
+  ledGlowScale: 0.9,
+};
 
 export interface PanelLayoutState {
   dock: DockMode;
@@ -578,6 +176,24 @@ export interface SimulationSettings {
   timeScale: number;
 }
 
+export type MaroStyleId = 'classic' | 'tech' | 'chibi';
+export type MaroSizeMode = 'sm' | 'md' | 'lg';
+export type MaroCorner = 'bottom-start' | 'bottom-end';
+
+export interface MaroSettings {
+  enabled: boolean;
+  style: MaroStyleId;
+  size: MaroSizeMode;
+  corner: MaroCorner;
+  accentHex: string;
+  voiceEnabled: boolean;
+  showHint: boolean;
+  voicePackId?: VoicePackId;
+  voiceRate?: number;
+  voicePitch?: number;
+  selectedVoiceName?: string;
+}
+
 export interface StudioProfile {
   version: number;
   theme: StudioTheme;
@@ -593,6 +209,7 @@ export interface StudioProfile {
   cameraPresets: CustomCameraPreset[];
   viewport: ViewportSettings;
   simulation: SimulationSettings;
+  maro: MaroSettings;
   customIcs: CustomIcDefinition[];
   customModules: CustomModuleDefinition[];
 }
@@ -641,14 +258,16 @@ export interface CollabParticipantView {
 }
 
 export const ACCENT_SWATCHES = [
-  { id: 'vscode-blue', hex: '#007ACC', name: 'VS Code Blue', fg: '#FFFFFF' },
-  { id: 'win11-cobalt', hex: '#0067C0', name: 'Windows Cobalt', fg: '#FFFFFF' },
-  { id: 'chrome-sky', hex: '#1A73E8', name: 'Chrome Blue', fg: '#FFFFFF' },
-  { id: 'cyan', hex: '#06B6D4', name: 'Scope Cyan', fg: '#082F49' },
+  { id: 'cat-cyan', hex: '#1FD2E7', name: 'Cyber Cyan', fg: '#080A0D' },
+  { id: 'ice-aqua', hex: '#65D4E6', name: 'Ice Aqua', fg: '#080A0D' },
+  { id: 'deep-aqua', hex: '#0EBBE1', name: 'Electric Sky', fg: '#080A0D' },
+  { id: 'teal-pulse', hex: '#2DD4BF', name: 'Teal Pulse', fg: '#080A0D' },
+  { id: 'frost-white', hex: '#D1EEF4', name: 'Frost Silver', fg: '#080A0D' },
+  { id: 'steel-teal', hex: '#2395A9', name: 'Steel Teal', fg: '#F3FAFB' },
+  { id: 'coral-ear', hex: '#E87259', name: 'Coral Spark', fg: '#080A0D' },
   { id: 'emerald', hex: '#10B981', name: 'Signal Green', fg: '#022C22' },
-  { id: 'amber', hex: '#F59E0B', name: 'Lab Amber', fg: '#0F172A' },
+  { id: 'amber', hex: '#F59E0B', name: 'Lab Amber', fg: '#080A0D' },
   { id: 'violet', hex: '#8B5CF6', name: 'Logic Violet', fg: '#FFFFFF' },
-  { id: 'rose', hex: '#EC4899', name: 'Crimson Rose', fg: '#FFFFFF' },
 ];
 
 export const DEFAULT_KEYBINDINGS: KeybindingsMap = {
@@ -673,15 +292,15 @@ export const DEFAULT_WORKBENCH_LAYOUT: WorkbenchLayoutSettings = {
 };
 
 export const DEFAULT_STUDIO_PROFILE: StudioProfile = {
-  version: 3,
-  theme: 'dark-workbench',
-  chromePresetId: 'vscode-dark-plus',
-  uiStyle: 'vscode',
+  version: 4,
+  theme: 'maro-cat',
+  chromePresetId: 'maro-cat',
+  uiStyle: 'maro',
   uiDensity: 'standard',
   workbench: { ...DEFAULT_WORKBENCH_LAYOUT },
   lang: 'en',
-  accentColor: '#007ACC',
-  customColors: { ...THEME_COLOR_DEFAULTS['dark-workbench'] },
+  accentColor: CAT_THEME_COLORS.accentHex,
+  customColors: { ...CAT_THEME_COLORS },
   panels: {
     library: { dock: 'left', collapsed: false, width: 260, height: 480, floatX: 20, floatY: 76 },
     inspector: { dock: 'right', collapsed: false, width: 300, height: 500, floatX: 900, floatY: 76 },
@@ -702,14 +321,28 @@ export const DEFAULT_STUDIO_PROFILE: StudioProfile = {
   simulation: {
     timeScale: 1.0,
   },
+  maro: {
+    enabled: true,
+    style: 'classic',
+    size: 'md',
+    corner: 'bottom-start',
+    accentHex: '#1FD2E7',
+    voiceEnabled: true,
+    showHint: true,
+    voicePackId: 'ar-EG-masri',
+    voiceRate: 0.96,
+    voicePitch: 1.05,
+    selectedVoiceName: '',
+  },
   customIcs: [],
   customModules: [],
 };
 
 const STUDIO_STORAGE_KEY = 'protolab_studio_profile_v3';
+const CAT_THEME_MIGRATION_KEY = 'marolab_cat_theme_v1';
 
-export function resolveThemeKey(theme: StudioTheme): Exclude<StudioTheme, 'dark-lab'> {
-  return theme === 'dark-lab' ? 'dark-workbench' : theme;
+export function resolveThemeKey(_theme?: string): StudioTheme {
+  return 'maro-cat';
 }
 
 export function loadStudioProfile(): StudioProfile {
@@ -719,9 +352,32 @@ export function loadStudioProfile(): StudioProfile {
       window.localStorage.getItem(STUDIO_STORAGE_KEY) ??
       window.localStorage.getItem('protolab_studio_profile_v2') ??
       window.localStorage.getItem('protolab_studio_profile_v1');
-    if (!raw) return DEFAULT_STUDIO_PROFILE;
+    if (!raw) {
+      window.localStorage.setItem(CAT_THEME_MIGRATION_KEY, '1');
+      return DEFAULT_STUDIO_PROFILE;
+    }
     const parsed = JSON.parse(raw) as Partial<StudioProfile>;
-    return normalizeStudioProfile(parsed);
+    const normalized = normalizeStudioProfile(parsed);
+    if (window.localStorage.getItem(CAT_THEME_MIGRATION_KEY) !== '1') {
+      window.localStorage.setItem(CAT_THEME_MIGRATION_KEY, '1');
+      const upgraded: StudioProfile = {
+        ...normalized,
+        version: 4,
+        theme: 'maro-cat',
+        chromePresetId: 'maro-cat',
+        uiStyle: 'maro',
+        accentColor: CAT_THEME_COLORS.accentHex,
+        customColors: { ...CAT_THEME_COLORS },
+        maro: {
+          ...normalized.maro,
+          accentHex: CAT_THEME_COLORS.accentHex,
+          style: normalized.maro.style === 'tech' ? 'tech' : 'classic',
+        },
+      };
+      saveStudioProfile(upgraded);
+      return upgraded;
+    }
+    return normalized;
   } catch {
     return DEFAULT_STUDIO_PROFILE;
   }
@@ -736,61 +392,49 @@ export function saveStudioProfile(profile: StudioProfile): void {
   }
 }
 
+function isValidHex(v: unknown): v is string {
+  return typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v);
+}
+
 export function normalizeStudioProfile(raw: Partial<StudioProfile> | null | undefined): StudioProfile {
   const src = raw ?? {};
-  const validThemes: StudioTheme[] = [
-    'dark-workbench',
-    'dark-lab',
-    'light-schematic',
-    'midnight-blueprint',
-    'high-contrast',
-    'oled-black',
-  ];
-  const theme = validThemes.includes(src.theme as StudioTheme)
-    ? (src.theme as StudioTheme)
-    : DEFAULT_STUDIO_PROFILE.theme;
-  const resolved = resolveThemeKey(theme);
-  const presetColors = THEME_COLOR_DEFAULTS[resolved];
+  const defaults = CAT_THEME_COLORS;
 
-  const uiStyle: UiStyleMode =
-    src.uiStyle === 'windows11' || src.uiStyle === 'chrome' || src.uiStyle === 'vscode'
-      ? src.uiStyle
-      : DEFAULT_STUDIO_PROFILE.uiStyle;
   const uiDensity: UiDensityMode =
     src.uiDensity === 'compact' || src.uiDensity === 'comfortable' || src.uiDensity === 'standard'
       ? src.uiDensity
       : DEFAULT_STUDIO_PROFILE.uiDensity;
 
+  const customColors: ColorThemeConfig = {
+    accentHex: isValidHex(src.customColors?.accentHex) ? src.customColors.accentHex : defaults.accentHex,
+    panelBgHex: isValidHex(src.customColors?.panelBgHex) ? src.customColors.panelBgHex : defaults.panelBgHex,
+    canvasBgHex: isValidHex(src.customColors?.canvasBgHex) ? src.customColors.canvasBgHex : defaults.canvasBgHex,
+    chromeFrameHex: isValidHex(src.customColors?.chromeFrameHex) ? src.customColors.chromeFrameHex : defaults.chromeFrameHex,
+    borderHex: isValidHex(src.customColors?.borderHex) ? src.customColors.borderHex : defaults.borderHex,
+    viewportBgHex: isValidHex(src.customColors?.viewportBgHex) ? src.customColors.viewportBgHex : defaults.viewportBgHex,
+    gridLineHex: isValidHex(src.customColors?.gridLineHex) ? src.customColors.gridLineHex : defaults.gridLineHex,
+    breadboardBodyHex: isValidHex(src.customColors?.breadboardBodyHex) ? src.customColors.breadboardBodyHex : defaults.breadboardBodyHex,
+    railPlusHex: isValidHex(src.customColors?.railPlusHex) ? src.customColors.railPlusHex : defaults.railPlusHex,
+    railMinusHex: isValidHex(src.customColors?.railMinusHex) ? src.customColors.railMinusHex : defaults.railMinusHex,
+    signalHighHex: isValidHex(src.customColors?.signalHighHex) ? src.customColors.signalHighHex : defaults.signalHighHex,
+    signalLowHex: isValidHex(src.customColors?.signalLowHex) ? src.customColors.signalLowHex : defaults.signalLowHex,
+    signalFloatingHex: isValidHex(src.customColors?.signalFloatingHex) ? src.customColors.signalFloatingHex : defaults.signalFloatingHex,
+    ledGlowScale: Math.min(2, Math.max(0.2, Number(src.customColors?.ledGlowScale ?? defaults.ledGlowScale))),
+  };
+
   return {
-    version: 3,
-    theme,
-    chromePresetId:
-      typeof src.chromePresetId === 'string' && src.chromePresetId.length > 0
-        ? src.chromePresetId
-        : resolved === 'light-schematic'
-        ? 'win11-mica-light'
-        : 'vscode-dark-plus',
-    uiStyle,
+    version: 4,
+    theme: 'maro-cat',
+    chromePresetId: 'maro-cat',
+    uiStyle: 'maro',
     uiDensity,
     workbench: {
       ...DEFAULT_WORKBENCH_LAYOUT,
       ...(src.workbench ?? {}),
     },
     lang: src.lang === 'ar' || src.lang === 'en' ? src.lang : DEFAULT_STUDIO_PROFILE.lang,
-    accentColor:
-      typeof src.accentColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(src.accentColor)
-        ? src.accentColor
-        : presetColors.accentHex,
-    customColors: {
-      ...presetColors,
-      ...(src.customColors ?? {}),
-      chromeFrameHex:
-        typeof src.customColors?.chromeFrameHex === 'string' &&
-        /^#[0-9A-Fa-f]{6}$/.test(src.customColors.chromeFrameHex)
-          ? src.customColors.chromeFrameHex
-          : presetColors.chromeFrameHex,
-      ledGlowScale: Math.min(2, Math.max(0.2, Number(src.customColors?.ledGlowScale ?? presetColors.ledGlowScale))),
-    },
+    accentColor: isValidHex(src.accentColor) ? src.accentColor : customColors.accentHex,
+    customColors,
     panels: {
       library: { ...DEFAULT_STUDIO_PROFILE.panels.library, ...(src.panels?.library ?? {}) },
       inspector: { ...DEFAULT_STUDIO_PROFILE.panels.inspector, ...(src.panels?.inspector ?? {}) },
@@ -813,6 +457,52 @@ export function normalizeStudioProfile(raw: Partial<StudioProfile> | null | unde
     simulation: {
       timeScale: Math.min(5, Math.max(0.1, Number(src.simulation?.timeScale ?? 1))),
     },
+    maro: {
+      enabled: typeof src.maro?.enabled === 'boolean' ? src.maro.enabled : DEFAULT_STUDIO_PROFILE.maro.enabled,
+      style:
+        src.maro?.style === 'classic' || src.maro?.style === 'tech' || src.maro?.style === 'chibi'
+          ? src.maro.style
+          : DEFAULT_STUDIO_PROFILE.maro.style,
+      size:
+        src.maro?.size === 'sm' || src.maro?.size === 'md' || src.maro?.size === 'lg'
+          ? src.maro.size
+          : DEFAULT_STUDIO_PROFILE.maro.size,
+      corner:
+        src.maro?.corner === 'bottom-start' || src.maro?.corner === 'bottom-end'
+          ? src.maro.corner
+          : DEFAULT_STUDIO_PROFILE.maro.corner,
+      accentHex:
+        typeof src.maro?.accentHex === 'string' &&
+        (src.maro.accentHex === '' || /^#[0-9A-Fa-f]{6}$/.test(src.maro.accentHex))
+          ? src.maro.accentHex
+          : DEFAULT_STUDIO_PROFILE.maro.accentHex,
+      voiceEnabled:
+        typeof src.maro?.voiceEnabled === 'boolean'
+          ? src.maro.voiceEnabled
+          : DEFAULT_STUDIO_PROFILE.maro.voiceEnabled,
+      showHint:
+        typeof src.maro?.showHint === 'boolean'
+          ? src.maro.showHint
+          : DEFAULT_STUDIO_PROFILE.maro.showHint,
+      voicePackId:
+        src.maro?.voicePackId === 'ar-EG-masri' ||
+        src.maro?.voicePackId === 'ar-SA-fusha' ||
+        src.maro?.voicePackId === 'en-US' ||
+        src.maro?.voicePackId === 'en-GB' ||
+        src.maro?.voicePackId === 'fr-FR'
+          ? src.maro.voicePackId
+          : 'ar-EG-masri',
+      voiceRate:
+        typeof src.maro?.voiceRate === 'number' && Number.isFinite(src.maro.voiceRate)
+          ? Math.min(1.35, Math.max(0.7, src.maro.voiceRate))
+          : 0.96,
+      voicePitch:
+        typeof src.maro?.voicePitch === 'number' && Number.isFinite(src.maro.voicePitch)
+          ? Math.min(1.35, Math.max(0.75, src.maro.voicePitch))
+          : 1.05,
+      selectedVoiceName:
+        typeof src.maro?.selectedVoiceName === 'string' ? src.maro.selectedVoiceName : '',
+    },
     customIcs: Array.isArray(src.customIcs) ? src.customIcs : [],
     customModules: Array.isArray(src.customModules) ? src.customModules : [],
   };
@@ -828,14 +518,19 @@ function parseHexRgb(hex: string): [number, number, number] | null {
   ];
 }
 
-function getHexLuminance(hex: string): number {
+export function getHexLuminance(hex: string): number {
   const rgb = parseHexRgb(hex);
-  if (!rgb) return 0.1;
+  if (!rgb) return 0.05;
   const [r, g, b] = rgb.map((c) => {
     const s = c / 255;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function isLightColor(hex: string | undefined): boolean {
+  if (!hex) return false;
+  return getHexLuminance(hex) > 0.42;
 }
 
 function shiftHex(hex: string, delta: number): string {
@@ -846,29 +541,73 @@ function shiftHex(hex: string, delta: number): string {
 }
 
 function getContrastForeground(hex: string): string {
-  return getHexLuminance(hex) > 0.36 ? '#0F172A' : '#F8FAFC';
+  return getHexLuminance(hex) > 0.36 ? '#080A0D' : '#F3FAFB';
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return `rgba(31, 210, 231, ${alpha})`;
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
+}
+
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (d !== 0) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case rn:
+        h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+        break;
+      case gn:
+        h = ((bn - rn) / d + 2) * 60;
+        break;
+      default:
+        h = ((rn - gn) / d + 4) * 60;
+        break;
+    }
+  }
+  return { h, s, l };
+}
+
+function getLogoFilterForAccent(hex: string): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return 'none';
+  const { h, s } = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+  if (s < 0.08) return 'grayscale(1) contrast(1.08) brightness(1.06)';
+  // Base /cat-face-logo.png glowing cyan hue is ~186deg
+  const delta = (((h - 186) % 360) + 540) % 360 - 180;
+  const satScale = Math.max(0.5, Math.min(1.55, s / 0.8));
+  if (Math.abs(delta) < 6 && Math.abs(satScale - 1) < 0.16) return 'none';
+  return `hue-rotate(${Math.round(delta)}deg) saturate(${satScale.toFixed(2)})`;
 }
 
 export function applyColorThemeToDocument(profile: StudioProfile): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  const themeKey = resolveThemeKey(profile.theme);
   const c = profile.customColors;
-  const isLight =
-    themeKey === 'light-schematic' || getHexLuminance(c.panelBgHex) > 0.42;
+  const isLight = getHexLuminance(c.panelBgHex) > 0.42;
 
-  root.setAttribute('data-theme', themeKey);
+  root.setAttribute('data-theme', 'maro-cat');
   root.setAttribute('data-theme-mode', isLight ? 'light' : 'dark');
-  root.setAttribute('data-ui-style', profile.uiStyle);
+  root.setAttribute('data-ui-style', 'maro');
   root.setAttribute('data-density', profile.uiDensity);
   root.setAttribute('dir', profile.lang === 'ar' ? 'rtl' : 'ltr');
   root.lang = profile.lang;
   root.classList.toggle('dark', !isLight);
   root.style.colorScheme = isLight ? 'light' : 'dark';
 
-  const accent = c.accentHex || profile.accentColor;
+  const accent = c.accentHex || profile.accentColor || CAT_THEME_COLORS.accentHex;
+  const secondary = isLight ? shiftHex(accent, -26) : shiftHex(accent, 42);
   const panelAlt = isLight ? shiftHex(c.panelBgHex, -8) : shiftHex(c.panelBgHex, 10);
-  const insetBg = isLight ? shiftHex(c.canvasBgHex, -10) : shiftHex(c.canvasBgHex, -6);
+  const insetBg = isLight ? shiftHex(c.canvasBgHex, -10) : shiftHex(c.canvasBgHex, -4);
   const chromeFrameBg =
     c.chromeFrameHex && /^#[0-9A-Fa-f]{6}$/.test(c.chromeFrameHex)
       ? c.chromeFrameHex
@@ -878,7 +617,7 @@ export function applyColorThemeToDocument(profile: StudioProfile): void {
   const chromeFrameFg = getContrastForeground(chromeFrameBg);
   const chromeOmniboxBg = isLight
     ? shiftHex(c.panelBgHex, -10)
-    : shiftHex(c.panelBgHex, 12);
+    : shiftHex(c.panelBgHex, 10);
 
   root.style.setProperty('--accent-primary', accent);
   root.style.setProperty('--accent', accent);
@@ -893,14 +632,25 @@ export function applyColorThemeToDocument(profile: StudioProfile): void {
   root.style.setProperty('--bg-viewport', c.viewportBgHex);
   root.style.setProperty('--grid-line', c.gridLineHex);
   root.style.setProperty('--border-subtle', c.borderHex);
-  root.style.setProperty('--text-primary', isLight ? '#0F172A' : '#E4E4E7');
-  root.style.setProperty('--text-secondary', isLight ? '#334155' : '#A1A1AA');
-  root.style.setProperty('--text-muted', isLight ? '#64748B' : '#71717A');
+  root.style.setProperty('--text-primary', isLight ? '#0C0D11' : '#F3FAFB');
+  root.style.setProperty('--text-secondary', isLight ? '#1E3E48' : '#A2BCC3');
+  root.style.setProperty('--text-muted', isLight ? '#466D79' : '#6396A0');
   root.style.setProperty('--chrome-frame-bg', chromeFrameBg);
   root.style.setProperty('--chrome-frame-fg', chromeFrameFg);
   root.style.setProperty('--chrome-omnibox-bg', chromeOmniboxBg);
   root.style.setProperty('--signal-high', c.signalHighHex);
   root.style.setProperty('--signal-low', c.signalLowHex);
+  root.style.setProperty('--maro-secondary', secondary);
+  root.style.setProperty('--maro-hairline', hexToRgba(c.borderHex, isLight ? 0.55 : 0.42));
+  root.style.setProperty('--maro-copper-line', hexToRgba(accent, isLight ? 0.34 : 0.3));
+  root.style.setProperty('--maro-accent-soft', hexToRgba(accent, isLight ? 0.12 : 0.16));
+  root.style.setProperty('--maro-accent-glow', hexToRgba(accent, isLight ? 0.36 : 0.58));
+  root.style.setProperty('--maro-logo-filter', getLogoFilterForAccent(accent));
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', c.canvasBgHex);
+  }
 }
 
 export function matchesKeybinding(e: KeyboardEvent, binding: string): boolean {

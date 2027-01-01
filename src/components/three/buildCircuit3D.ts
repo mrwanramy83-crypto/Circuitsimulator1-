@@ -36,7 +36,7 @@ import {
   createScreenCanvasTexture,
   getBatteryJacketTexture,
   getBoardSurfaceTextures,
-  getContactShadowTexture,
+  getCarGradeTextures,
   getElectrolyticSleeveTexture,
   getIcLabelTexture,
   getMcuSilkscreenTexture,
@@ -273,6 +273,71 @@ function tagSubtree(obj: THREE.Object3D, data: Record<string, unknown>) {
   });
 }
 
+function sanitizeWireHex(raw: unknown, fallback = '#22D3EE'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').replace(/;+$/, '').trim();
+  if (/^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(cleaned)) return cleaned;
+  const match = cleaned.match(/#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}/);
+  return match ? match[0] : fallback;
+}
+
+function getWaypointWorldY(
+  basePlaneY: number,
+  dirY: number,
+  archHeight: number,
+  minClearance?: number
+): number {
+  const baseLift = Math.max(0.28, archHeight * 0.72);
+  const clearanceLift = minClearance ? Math.max(0, minClearance - basePlaneY) : 0;
+  return basePlaneY + dirY * Math.max(baseLift, clearanceLift);
+}
+
+/** Light 2D XZ segment-vs-AABB check for auto-lifting top jumper wires over tall parts. */
+function segmentIntersectsBoxXZ(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number
+): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const checks: Array<[number, number]> = [
+    [-dx, ax - minX],
+    [dx, maxX - ax],
+    [-dz, az - minZ],
+    [dz, maxZ - az],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-6) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+interface WireClearanceBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  topY: number;
+}
+
 export function buildWireCurve(
   p1: THREE.Vector3,
   p2: THREE.Vector3,
@@ -282,15 +347,59 @@ export function buildWireCurve(
     layer?: 'top' | 'bottom';
     routingStyle?: 'curved' | 'orthogonal';
     bottomY?: number;
+    laneIndex?: number;
+    minClearanceY?: number;
   }
 ): THREE.CatmullRomCurve3 {
   const isBottom = options?.layer === 'bottom';
   const basePlaneY = isBottom ? (options?.bottomY ?? BOARD_BOTTOM_Y) : BOARD_TOP_Y;
   const dirY = isBottom ? -1 : 1;
+  const lane = options?.laneIndex ?? 0;
+  const clearanceLift =
+    !isBottom && options?.minClearanceY !== undefined
+      ? Math.max(0, options.minClearanceY - basePlaneY)
+      : 0;
+  const distXZ = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+
+  // Guard against degenerate zero-length / coincident endpoints (prevents TubeGeometry NaN normals)
+  if (distXZ < 0.025 && (!waypointsWorld || waypointsWorld.length === 0)) {
+    const safeH = basePlaneY + dirY * Math.max(0.28, Math.min(0.9, archHeight * 0.6));
+    return new THREE.CatmullRomCurve3([
+      new THREE.Vector3(p1.x, basePlaneY + dirY * 0.01, p1.z),
+      new THREE.Vector3(p1.x + 0.08, safeH, p1.z),
+      new THREE.Vector3(p1.x + 0.16, basePlaneY + dirY * 0.01, p1.z),
+    ]);
+  }
 
   if (options?.routingStyle === 'orthogonal' && (!waypointsWorld || waypointsWorld.length === 0)) {
-    const hoverY = basePlaneY + dirY * (isBottom ? 0.12 : Math.min(0.45, Math.max(0.22, archHeight * 0.42)));
-    const midX = (p1.x + p2.x) * 0.5;
+    const laneLayer = lane % 5;
+    const hoverLift = isBottom
+      ? 0.12 + laneLayer * 0.035
+      : Math.max(Math.min(0.68, Math.max(0.26, archHeight * 0.36) + laneLayer * 0.055), clearanceLift + laneLayer * 0.045);
+    const hoverY = basePlaneY + dirY * Math.min(2.35, hoverLift);
+    const spanX = p2.x - p1.x;
+    const spanZ = p2.z - p1.z;
+    // Avoid coincident control points on straight horizontal or vertical spans
+    if (Math.abs(spanX) < 0.06 || Math.abs(spanZ) < 0.06) {
+      return new THREE.CatmullRomCurve3(
+        [
+          new THREE.Vector3(p1.x, basePlaneY - dirY * 0.04, p1.z),
+          new THREE.Vector3(p1.x, hoverY, p1.z),
+          new THREE.Vector3((p1.x + p2.x) * 0.5, hoverY, (p1.z + p2.z) * 0.5),
+          new THREE.Vector3(p2.x, hoverY, p2.z),
+          new THREE.Vector3(p2.x, basePlaneY - dirY * 0.04, p2.z),
+        ],
+        false,
+        'catmullrom',
+        0.12
+      );
+    }
+    const laneShift = Math.abs(spanX) > 1.2 ? ((lane % 5) - 2) * 0.14 : 0;
+    const midX = THREE.MathUtils.clamp(
+      (p1.x + p2.x) * 0.5 + laneShift,
+      Math.min(p1.x, p2.x) + 0.08,
+      Math.max(p1.x, p2.x) - 0.08
+    );
     return new THREE.CatmullRomCurve3(
       [
         new THREE.Vector3(p1.x, basePlaneY - dirY * 0.04, p1.z),
@@ -307,30 +416,35 @@ export function buildWireCurve(
   }
 
   if (waypointsWorld && waypointsWorld.length > 0) {
+    const wpY = getWaypointWorldY(basePlaneY, dirY, archHeight, options?.minClearanceY);
     const pts: THREE.Vector3[] = [
       new THREE.Vector3(p1.x, basePlaneY - dirY * 0.04, p1.z),
       new THREE.Vector3(p1.x, basePlaneY + dirY * 0.25, p1.z),
     ];
     waypointsWorld.forEach((wp) => {
-      pts.push(new THREE.Vector3(wp.x, basePlaneY + dirY * Math.max(0.28, archHeight * 0.72), wp.z));
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(wp.x - prev.x, wp.z - prev.z) < 0.04) return;
+      pts.push(new THREE.Vector3(wp.x, wpY, wp.z));
     });
     pts.push(
       new THREE.Vector3(p2.x, basePlaneY + dirY * 0.25, p2.z),
       new THREE.Vector3(p2.x, basePlaneY - dirY * 0.04, p2.z)
     );
-    return new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.35);
+    return new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.32);
   }
 
   const dist = p1.distanceTo(p2);
   if (!isBottom) {
-    // Crisp DuPont pre-formed jumper: vertical leg out of pin boot -> tight 90° elbow -> flat cambered span
-    const crownY = basePlaneY + Math.min(1.15, Math.max(0.42, archHeight * 0.68));
+    // Crisp DuPont pre-formed jumper: vertical leg out of pin boot -> tight 90° elbow -> staggered flat cambered span
+    const laneLift = (lane % 4) * 0.085;
+    const desiredCrown = Math.max(Math.min(1.65, Math.max(0.44, archHeight * 0.68) + laneLift), clearanceLift + laneLift * 0.5);
+    const crownY = basePlaneY + Math.min(2.45, desiredCrown);
     const stemTopY = Math.min(crownY - 0.05, basePlaneY + 0.26);
     const elbowFactor = dist > 0.4 ? Math.min(0.14, 0.14 / Math.max(0.5, dist)) : 0.18;
     const e1 = new THREE.Vector3().lerpVectors(p1, p2, elbowFactor);
     e1.y = crownY - 0.025;
     const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
-    mid.y = crownY + Math.min(0.08, dist * 0.015);
+    mid.y = crownY + Math.min(0.1, dist * 0.018);
     const e2 = new THREE.Vector3().lerpVectors(p2, p1, elbowFactor);
     e2.y = crownY - 0.025;
 
@@ -386,12 +500,15 @@ function makeWireArch(
     routingStyle?: 'curved' | 'orthogonal';
     wireGaugeMm?: number;
     bottomY?: number;
+    laneIndex?: number;
+    minClearanceY?: number;
   }
 ): { grp: THREE.Group; curve: THREE.CatmullRomCurve3 } {
   const grp = new THREE.Group();
   const isBareCopper = wireOpts?.wireStyle === 'bare-copper';
   const isBottom = wireOpts?.layer === 'bottom';
   const radius = Math.min(0.075, Math.max(0.026, (wireOpts?.wireGaugeMm ?? 0.6) * 0.076));
+  const safeColor = sanitizeWireHex(colorHex, '#22D3EE');
   const curve = buildWireCurve(p1, p2, archHeight, waypointsWorld, wireOpts);
 
   const tubeGeo = new THREE.TubeGeometry(curve, waypointsWorld.length > 0 ? 36 : 32, radius, 12, false);
@@ -403,7 +520,7 @@ function makeWireArch(
         envMapIntensity: 1.2,
       })
     : new THREE.MeshPhysicalMaterial({
-        color: colorHex,
+        color: safeColor,
         roughness: 0.32,
         metalness: 0.02,
         clearcoat: 0.45,
@@ -473,9 +590,10 @@ function makeWireArch(
       roughness: 0.25,
     });
     disposables.push(knobGeo, knobMat);
+    const wpY = getWaypointWorldY(baseY, dirY, archHeight, wireOpts?.minClearanceY);
     waypointsWorld.forEach((wp, idx) => {
       const sp = new THREE.Mesh(knobGeo, knobMat);
-      sp.position.set(wp.x, baseY + dirY * Math.max(0.24, archHeight * 0.72), wp.z);
+      sp.position.set(wp.x, wpY, wp.z);
       sp.userData = { wireId, wireHandleIdx: idx };
       grp.add(sp);
     });
@@ -560,6 +678,7 @@ export function buildCircuitScene3D(params: {
   highlightedNetId: string | null;
   texCache: ProceduralTextureCache;
   isSoftwareGl: boolean;
+  ghostOnly?: boolean;
 }): { root: THREE.Group; handles: DynamicHandles } {
   const {
     dualBoard,
@@ -587,6 +706,7 @@ export function buildCircuitScene3D(params: {
     highlightedNetId,
     texCache,
     isSoftwareGl,
+    ghostOnly = false,
   } = params;
 
   const root = new THREE.Group();
@@ -619,23 +739,29 @@ export function buildCircuitScene3D(params: {
   const boards = Array.from({ length: count }, (_, i) => i);
   const toWorld = (sx: number, sy: number) => svgToWorld(sx, sy, totalSvgWidth, cfg.boardHeight);
 
+  const carPack = getCarGradeTextures(texCache);
+
   const metalMat = new THREE.MeshStandardMaterial({
-    color: 0xd8e1eb,
-    metalness: 0.9,
-    roughness: 0.19,
-    envMapIntensity: 1.05,
+    color: 0xe2e8f0,
+    bumpMap: carPack.brushedSteelBump,
+    bumpScale: 0.012,
+    metalness: 0.95,
+    roughness: 0.16,
+    envMapIntensity: 1.15,
   });
   const goldPinMat = new THREE.MeshStandardMaterial({
     color: 0xf4c44e,
-    metalness: 0.88,
-    roughness: 0.22,
-    envMapIntensity: 1.05,
+    bumpMap: carPack.brushedSteelBump,
+    bumpScale: 0.008,
+    metalness: 0.92,
+    roughness: 0.18,
+    envMapIntensity: 1.15,
   });
   const darkEpoxyMat = new THREE.MeshStandardMaterial({
     color: 0x161b24,
-    roughness: 0.58,
-    metalness: 0.04,
-    envMapIntensity: 0.45,
+    roughness: 0.48,
+    metalness: 0.06,
+    envMapIntensity: 0.58,
     transparent: xrayOpacity < 0.98,
     opacity: Math.max(0.28, xrayOpacity),
   });
@@ -712,9 +838,9 @@ export function buildCircuitScene3D(params: {
   const contactGeo = new THREE.PlaneGeometry(bw * 1.18, bd * 1.09);
   contactGeo.rotateX(-Math.PI / 2);
   const contactMat = new THREE.MeshBasicMaterial({
-    map: getContactShadowTexture(texCache),
+    map: carPack.contactShadow,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.68,
     depthWrite: false,
   });
   disposables.push(
@@ -734,7 +860,7 @@ export function buildCircuitScene3D(params: {
   const allSocketPositions: Array<{ holeId: string; pos: THREE.Vector3 }> = [];
   const holeOpts = { mergedBoards, protoConfig, boardStyle };
 
-  for (const b of boards) {
+  if (!ghostOnly) for (const b of boards) {
     const bxSvg = b * (cfg.boardWidth + gap) + cfg.boardWidth / 2;
     const center = toWorld(bxSvg, cfg.boardHeight / 2);
 
@@ -1105,13 +1231,62 @@ export function buildCircuitScene3D(params: {
   }
 
   // === 2. BUILD 3D JUMPERS, BOTTOM COPPER WIRES, VOLTAGE COLORS & CURRENT FLOW DATA ===
+  // Compute rough XZ bounding boxes + clearance heights for tall board-mounted components
+  const wireClearanceBoxes: WireClearanceBox[] = [];
+  for (const comp of components) {
+    if (comp.anchorHole.startsWith('ws:')) continue;
+    const cat = COMPONENT_CATALOG[comp.type];
+    if (!cat || cat.placement === 'probe') continue;
+    let heightLift = 0.0;
+    const t = comp.type;
+    if (t.startsWith('IC_') || t.startsWith('REG_') || t === 'NE555') heightLift = 0.48;
+    else if (t === 'CAP_ELECTROLYTIC' || t === 'POTENTIOMETER' || t === 'PUSH_BUTTON' || t === 'SLIDE_SWITCH' || t === 'TOGGLE_SWITCH' || t === 'ROCKER_SWITCH') heightLift = 0.78;
+    else if (
+      t.startsWith('ARDUINO_') ||
+      t === 'ESP32' ||
+      t === 'ESP8266' ||
+      t === 'OLED_DISPLAY' ||
+      t === 'LCD_16X2' ||
+      t === 'LCD_20X4_I2C' ||
+      t.startsWith('RELAY_') ||
+      t === 'PIEZO_BUZZER'
+    ) heightLift = 1.08;
+    else if (t === 'LED' || t === 'LED_RGB' || t === 'SEVEN_SEG') heightLift = 0.85;
+    if (heightLift <= 0) continue;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const ph of comp.pinHoles) {
+      const pc = getHoleCoords(ph, components, holeOpts);
+      if (!pc) continue;
+      const pw = toWorld(pc.x, pc.y);
+      if (pw.x < minX) minX = pw.x;
+      if (pw.x > maxX) maxX = pw.x;
+      if (pw.z < minZ) minZ = pw.z;
+      if (pw.z > maxZ) maxZ = pw.z;
+    }
+    if (Number.isFinite(minX)) {
+      wireClearanceBoxes.push({
+        minX: minX - 0.14,
+        maxX: maxX + 0.14,
+        minZ: minZ - 0.14,
+        maxZ: maxZ + 0.14,
+        topY: BOARD_TOP_Y + heightLift,
+      });
+    }
+  }
+
   wires.forEach((wire, idx) => {
+    if (!wire.fromHole || !wire.toHole || wire.fromHole === wire.toHole) return;
     const c1 = getHoleCoords(wire.fromHole, components, holeOpts);
     const c2 = getHoleCoords(wire.toHole, components, holeOpts);
     if (!c1 || !c2) return;
     const p1 = toWorld(c1.x, c1.y);
     const p2 = toWorld(c2.x, c2.y);
     const dist = p1.distanceTo(p2);
+    if (dist < 0.025) return;
     const arch = Math.min(2.15, Math.max(0.42, dist * 0.22 + (idx % 4) * 0.09));
     const stFrom = snapshot.holes[wire.fromHole];
     const net = stFrom?.netId;
@@ -1123,7 +1298,21 @@ export function buildCircuitScene3D(params: {
         : 'none';
     const wpsWorld = (wire.waypoints ?? []).map((wp) => toWorld(wp.x, wp.y));
 
-    let effectiveColor = wire.color;
+    let minClearanceY: number | undefined;
+    if ((wire.layer ?? 'top') === 'top') {
+      let maxHitTop = 0;
+      for (const box of wireClearanceBoxes) {
+        const startInside = p1.x >= box.minX && p1.x <= box.maxX && p1.z >= box.minZ && p1.z <= box.maxZ;
+        const endInside = p2.x >= box.minX && p2.x <= box.maxX && p2.z >= box.minZ && p2.z <= box.maxZ;
+        if (startInside && endInside) continue;
+        if (segmentIntersectsBoxXZ(p1.x, p1.z, p2.x, p2.z, box.minX, box.maxX, box.minZ, box.maxZ)) {
+          if (box.topY > maxHitTop) maxHitTop = box.topY;
+        }
+      }
+      if (maxHitTop > 0) minClearanceY = maxHitTop + 0.14;
+    }
+
+    let effectiveColor = sanitizeWireHex(wire.color, '#22D3EE');
     if (wireVoltageOverlay) {
       const v = stFrom?.voltage ?? null;
       if (stFrom?.logic === 'CONFLICT') effectiveColor = '#EF4444';
@@ -1149,6 +1338,8 @@ export function buildCircuitScene3D(params: {
         routingStyle: wire.routingStyle ?? 'curved',
         wireGaugeMm: wire.wireGaugeMm ?? 0.6,
         bottomY: bottomFaceY,
+        laneIndex: idx,
+        minClearanceY,
       }
     );
     root.add(wireGrp);
@@ -1397,12 +1588,17 @@ export function buildCircuitScene3D(params: {
           : 0x172030;
 
       const boardH = comp.type === 'DC_POWER_SUPPLY' ? 1.15 : 0.16;
+      const isUnoFamily = comp.type === 'ARDUINO_UNO' || comp.type === 'ARDUINO_NANO';
       const pcbGeo = createRoundedBoxGeo(w, boardH, d, 0.14);
-      const pcbMat = new THREE.MeshStandardMaterial({
+      const pcbMat = new THREE.MeshPhysicalMaterial({
         color: pcbColor,
-        roughness: 0.56,
-        metalness: 0.06,
-        envMapIntensity: 0.45,
+        bumpMap: isUnoFamily ? carPack.unoBump : undefined,
+        bumpScale: isUnoFamily ? 0.026 : 0,
+        roughness: 0.34,
+        metalness: 0.14,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.24,
+        envMapIntensity: 0.65,
       });
       disposables.push(pcbGeo, pcbMat);
       const pcb = new THREE.Mesh(pcbGeo, pcbMat);
@@ -1411,15 +1607,63 @@ export function buildCircuitScene3D(params: {
       pcb.receiveShadow = true;
       bodyGrp.add(pcb);
 
-      if (cat.category === 'mcu' || comp.type === 'SENSOR_HCSR04') {
-        const silkTex = getMcuSilkscreenTexture(comp.type, cat.shortName, texCache);
-        const silkGeo = new THREE.PlaneGeometry(w * 0.92, d * 0.88);
+      if (cat.category === 'mcu' || comp.type === 'SENSOR_HCSR04' || comp.type === 'L298N') {
+        let silkTex: THREE.CanvasTexture;
+        let silkBump: THREE.CanvasTexture | undefined;
+        let silkBumpScale = 0;
+        let rotateForLandscape = false;
+        let silkClearcoat = 0.44;
+        let silkRoughness = 0.36;
+        let silkMetalness = 0.12;
+
+        if (comp.type === 'ESP32' || comp.type === 'ESP8266') {
+          silkTex = carPack.esp32Top;
+          rotateForLandscape = w > d;
+          silkClearcoat = 0.46;
+          silkRoughness = 0.36;
+          silkMetalness = 0.15;
+        } else if (comp.type === 'ARDUINO_UNO') {
+          silkTex = carPack.unoTop;
+          silkBump = carPack.unoBump;
+          silkBumpScale = 0.032;
+          silkClearcoat = 0.52;
+          silkRoughness = 0.34;
+          silkMetalness = 0.14;
+        } else if (comp.type === 'SENSOR_HCSR04') {
+          silkTex = carPack.hcsr04Face;
+          silkClearcoat = 0.42;
+          silkRoughness = 0.36;
+          silkMetalness = 0.12;
+        } else if (comp.type === 'L298N') {
+          silkTex = carPack.l9110sTop;
+          rotateForLandscape = w > d;
+          silkClearcoat = 0.46;
+          silkRoughness = 0.38;
+          silkMetalness = 0.12;
+        } else {
+          silkTex = getMcuSilkscreenTexture(comp.type, cat.shortName, texCache);
+          silkClearcoat = 0.38;
+          silkRoughness = 0.40;
+          silkMetalness = 0.10;
+        }
+
+        const silkGeo = rotateForLandscape
+          ? new THREE.PlaneGeometry(d * 0.90, w * 0.94)
+          : new THREE.PlaneGeometry(w * 0.94, d * 0.90);
+        if (rotateForLandscape) {
+          silkGeo.rotateZ(-Math.PI / 2);
+        }
         silkGeo.rotateX(-Math.PI / 2);
-        const silkMat = new THREE.MeshStandardMaterial({
+
+        const silkMat = new THREE.MeshPhysicalMaterial({
           map: silkTex,
-          roughness: 0.62,
-          metalness: 0.02,
-          envMapIntensity: 0.38,
+          bumpMap: silkBump,
+          bumpScale: silkBumpScale,
+          roughness: silkRoughness,
+          metalness: silkMetalness,
+          clearcoat: silkClearcoat,
+          clearcoatRoughness: 0.24,
+          envMapIntensity: 0.62,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
@@ -1583,11 +1827,16 @@ export function buildCircuitScene3D(params: {
           : new THREE.BoxGeometry(1.15, 0.74, 0.68);
         const earGeo = new THREE.BoxGeometry(1.48, 0.08, 0.68);
         const bodyMat = new THREE.MeshPhysicalMaterial({
-          color: isStepper ? 0x94a3b8 : 0x2563eb,
-          roughness: 0.35,
-          metalness: isStepper ? 0.72 : 0.05,
+          color: isStepper ? 0xdbe3ec : 0x1d4ed8,
+          bumpMap: isStepper ? carPack.brushedSteelBump : undefined,
+          bumpScale: isStepper ? 0.012 : 0,
+          roughness: isStepper ? 0.2 : 0.24,
+          metalness: isStepper ? 0.92 : 0.06,
+          clearcoat: isStepper ? 0 : 0.85,
+          clearcoatRoughness: 0.12,
           transparent: !isStepper,
-          opacity: isStepper ? 1 : 0.88,
+          opacity: isStepper ? 1 : 0.92,
+          envMapIntensity: isStepper ? 1.1 : 0.85,
         });
         const hornGeo = new THREE.BoxGeometry(0.18, 0.08, 0.96);
         const hornMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.32 });
@@ -1602,7 +1851,21 @@ export function buildCircuitScene3D(params: {
           ears.position.set(0, boardH + 0.46, 0);
           const cap = new THREE.Mesh(gearCapGeo, bodyMat);
           cap.position.set(0.18, boardH + 0.74, 0);
-          bodyGrp.add(ears, cap);
+          const labelGeo = new THREE.PlaneGeometry(1.06, 0.46);
+          const labelMat = new THREE.MeshStandardMaterial({
+            map: carPack.servoLabel,
+            roughness: 0.38,
+            metalness: 0.05,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+          });
+          disposables.push(labelGeo, labelMat);
+          const labelFront = new THREE.Mesh(labelGeo, labelMat);
+          labelFront.position.set(0, boardH + 0.24, 0.344);
+          const labelBack = new THREE.Mesh(labelGeo, labelMat);
+          labelBack.rotation.y = Math.PI;
+          labelBack.position.set(0, boardH + 0.24, -0.344);
+          bodyGrp.add(ears, cap, labelFront, labelBack);
         }
         const horn = new THREE.Group();
         horn.position.set(isStepper ? 0 : 0.18, boardH + 0.82, 0);
@@ -1615,7 +1878,7 @@ export function buildCircuitScene3D(params: {
         handles.servos.set(comp.id, { horn, isStepper });
       } else if (comp.type === 'SENSOR_HCSR04') {
         const cylGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.5, 20);
-        const meshMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.5 });
+        const meshMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.44, metalness: 0.58 });
         const xtalGeo = new THREE.BoxGeometry(0.28, 0.12, 0.12);
         disposables.push(cylGeo, meshMat, xtalGeo);
         for (const sx of [-0.66, 0.66]) {

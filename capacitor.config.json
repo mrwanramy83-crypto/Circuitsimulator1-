@@ -1,0 +1,10 @@
+{
+  "appId": "com.marolab.studio",
+  "appName": "مارو لاب",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#0B0F12",
+  "server": {
+    "androidScheme": "https"
+  }
+}

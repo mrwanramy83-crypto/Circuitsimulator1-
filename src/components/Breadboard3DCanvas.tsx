@@ -9,6 +9,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { Eye, EyeOff, Flame, FlipVertical2, Maximize2, RotateCw, Trash2, Wrench, ZoomIn, ZoomOut } from 'lucide-react';
 import { COMPONENT_CATALOG } from '../data/components';
 import {
+  computePinHoles,
   findNearestHole,
   getBoardCount,
   getConnectedBoardHoles,
@@ -16,6 +17,7 @@ import {
   getTotalBoardWidth,
   makeWorkspaceAnchor,
   normalizeAnchorForPlacement,
+  parseWorkspaceAnchor,
   resolveBoardConfig,
 } from '../engine/breadboard';
 import { circuitHaptics, isTouchOrPenPointer } from '../engine/haptics';
@@ -38,6 +40,7 @@ import {
   ColorThemeConfig,
   GridSnapPrecision,
   ShadowQuality,
+  StudioLang,
   StudioTheme,
 } from '../types/studio';
 import { PngExportResult } from '../engine/shareExport';
@@ -53,11 +56,9 @@ import {
   WORLD_SCALE,
   worldToSvg,
 } from './three/buildCircuit3D';
-import { McadDesignSpec } from '../types/mcad';
 import { attachBatteryIndicators3D, BatteryIndicator3DSet, updateBatteryIndicators3D } from './three/batteryIndicator3D';
 import { attachFreqCounters3D, FreqCounter3DSet, updateFreqCounters3D } from './three/freqCounter3D';
 import { attachProteusParts3D, ProteusParts3DSet, updateProteusParts3D } from './three/proteusParts3D';
-import { buildMcadGroup3D } from './three/mcad3D';
 import {
   createTextureCache,
   disposeTextureCache,
@@ -113,6 +114,7 @@ interface Breadboard3DCanvasProps {
   activeNetLabelName?: string;
   busWidth: number;
   pendingPlaceType: ComponentType | null;
+  draggingLibraryType?: ComponentType | null;
   selectedId: string | null;
   probedHole: string | null;
   highlightedNetId: string | null;
@@ -133,7 +135,7 @@ interface Breadboard3DCanvasProps {
   onChangeSolderTempC?: (tempC: number) => void;
   onToggleBoardStyle?: () => void;
   onAutoSolderPins?: () => void;
-  onPlaceComponent: (type: ComponentType, anchorHole: string) => void;
+  onPlaceComponent: (type: ComponentType, anchorHole: string, extraProps?: Partial<BreadboardComponent['props']>) => void;
   onMoveComponent: (id: string, newAnchorHole: string) => void;
   onUpdateCompProps: (id: string, patch: Partial<BreadboardComponent['props']>) => void;
   onDeleteComponent: (id: string) => void;
@@ -151,10 +153,10 @@ interface Breadboard3DCanvasProps {
   onRegisterPngExporter?: (exporter: ((targetLongEdgePx?: number) => Promise<PngExportResult>) | null) => void;
   tutorialTarget?: TutorialTargetVisual | null;
   tutorialFocusNonce?: number;
-  mountedMcad?: McadDesignSpec | null;
   boardHolder?: boolean;
   isBoardFlipped?: boolean;
   workspaceMode?: string;
+  lang?: StudioLang;
 }
 
 type CameraPreset = 'iso' | 'top' | 'bottom' | 'front' | 'side';
@@ -171,6 +173,31 @@ const PRESET_OFFSETS: Record<CameraPreset, THREE.Vector3> = {
 const _dummy = new THREE.Object3D();
 const _box3 = new THREE.Box3();
 const _boxCenter = new THREE.Vector3();
+const _okPinColor = new THREE.Color(0x1fd2e7);
+const _conflictPinColor = new THREE.Color(0xef4444);
+
+function snapWireBendCoord(val: number): number {
+  return Math.round(val / 11) * 11;
+}
+
+/** Squared distance from point P to segment AB in 2D SVG coordinates. */
+function distSqPointToSeg(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-4) return (px - ax) * (px - ax) + (py - ay) * (py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  const cx = ax + t * vx;
+  const cy = ay + t * vy;
+  return (px - cx) * (px - cx) + (py - cy) * (py - cy);
+}
 const _boxSize = new THREE.Vector3();
 const _isoDir = new THREE.Vector3(0.45, 0.88, 0.78).normalize();
 const _tmpVec = new THREE.Vector3();
@@ -206,7 +233,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
   xrayOpacity = 1.0,
   ambientIntensity = 1.0,
   shadowQuality = 'medium',
-  studioTheme = 'dark-lab',
+  studioTheme = 'maro-cat',
   customColors,
   autoSolderMode = true,
   thermalHeatmap = false,
@@ -229,6 +256,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
   activeNetLabelName = 'CLK',
   busWidth,
   pendingPlaceType,
+  draggingLibraryType = null,
   selectedId,
   probedHole,
   highlightedNetId,
@@ -263,16 +291,27 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
   onRegisterPngExporter,
   tutorialTarget = null,
   tutorialFocusNonce = 0,
-  mountedMcad = null,
   boardHolder = false,
   isBoardFlipped = false,
   workspaceMode = '3d',
+  lang = 'en',
 }) => {
+  const isAr = lang === 'ar';
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [wireStartHole, setWireStartHole] = useState<string | null>(null);
   const [solderStartHole, setSolderStartHole] = useState<string | null>(null);
   const [hoveredHole, setHoveredHole] = useState<string | null>(null);
   const [draggingLabel, setDraggingLabel] = useState<string | null>(null);
+  const [hoverPlaceInfo, setHoverPlaceInfo] = useState<{
+    anchorShort: string;
+    pinsSummary: string;
+    hasConflict: boolean;
+  } | null>(null);
+  const [placeRotationDeg, setPlaceRotationDeg] = useState<number>(0);
+  const placeRotationRef = useRef<number>(0);
+  placeRotationRef.current = placeRotationDeg;
+  const lastPlaceKeyRef = useRef<string>('');
+  const lastDragClientRef = useRef<{ x: number; y: number; type: ComponentType } | null>(null);
   const [hudOpen, setHudOpen] = useState(true);
   const [activePreset, setActivePreset] = useState<CameraPreset | 'fit'>('iso');
   const [contextLost, setContextLost] = useState(false);
@@ -334,6 +373,8 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     activeNetLabelName,
     busWidth,
     pendingPlaceType,
+    draggingLibraryType,
+    lang,
     onSelect,
     onAddWire,
     onAddBus,
@@ -374,6 +415,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     activeNetLabelName,
     busWidth,
     pendingPlaceType,
+    draggingLibraryType,
     onSelect,
     onAddWire,
     onAddBus,
@@ -396,6 +438,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     onCursorMove3D,
     boardHolder,
     isBoardFlipped,
+    lang,
   };
 
   const wireStartRef = useRef<string | null>(null);
@@ -415,6 +458,14 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       solderHoverWorldRef.current = null;
     }
   }, [toolMode]);
+
+  useEffect(() => {
+    setPlaceRotationDeg(0);
+  }, [pendingPlaceType, draggingLibraryType]);
+
+  useEffect(() => {
+    threeCtxRef.current?.refreshGhostRotation();
+  }, [placeRotationDeg]);
 
   useEffect(() => {
     if (solderSubMode !== 'bridge') {
@@ -465,6 +516,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     } | null;
     hoverPrimary: THREE.Mesh;
     hoverStripInst: THREE.InstancedMesh;
+    placePinRingInst: THREE.InstancedMesh;
     tutPrimaryInst: THREE.InstancedMesh;
     tutPrimaryMat: THREE.MeshBasicMaterial;
     tutBeaconInst: THREE.InstancedMesh;
@@ -472,7 +524,12 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     tutSecondaryInst: THREE.InstancedMesh;
     tutWireGroup: THREE.Group;
     previewWireMesh: THREE.Mesh;
+    wireEndRing: THREE.Mesh;
     lastPreviewKey: string;
+    updateGhostFromDrag: (clientX: number, clientY: number, compType: ComponentType | null) => void;
+    getSnappedDrop: (clientX: number, clientY: number, compType: ComponentType) => { anchor: string; props?: Partial<BreadboardComponent['props']> } | null;
+    refreshGhostRotation: () => void;
+    clearGhost: () => void;
   } | null>(null);
 
   const startCameraTransition = useCallback(
@@ -529,8 +586,10 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     (preset: CameraPreset) => {
       const ctx = threeCtxRef.current;
       if (!ctx) return;
-      setActivePreset(preset);
       const cur = propsRef.current;
+      // Never move the camera below the workbench plane
+      const safePreset: CameraPreset = preset === 'bottom' ? 'top' : preset;
+      setActivePreset(safePreset);
       const cnt = cur.boardCount;
       const countScale = cnt <= 1 ? 1.0 : cnt === 2 ? 1.28 : cnt === 3 ? 1.72 : 2.12;
       const sizeScale = Math.max(
@@ -539,11 +598,11 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         (cur.totalSvgHeight * WORLD_SCALE) / 15.5
       );
       const scale = Math.max(countScale, sizeScale);
-      const offset = PRESET_OFFSETS[preset].clone().multiplyScalar(scale);
+      const offset = PRESET_OFFSETS[safePreset].clone().multiplyScalar(scale);
       const targetY = cur.boardHolder ? BOARD_CENTER_Y + HOLDER_REST_LIFT_Y : BOARD_TOP_Y;
       const goalTarget = new THREE.Vector3(0, targetY, 0);
       const goalPos = goalTarget.clone().add(offset);
-      startCameraTransition(goalPos, goalTarget, preset === 'top' || preset === 'bottom');
+      startCameraTransition(goalPos, goalTarget, safePreset === 'top');
     },
     [startCameraTransition]
   );
@@ -593,7 +652,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     ctx.isAnimatingCam = true;
   }, []);
 
-  // Keyboard shortcut: 'Z' triggers Fit-to-Circuit (like Tinkercad)
+  // Keyboard shortcuts: 'Z' Fit-to-Circuit, 'Escape' cancel active wire/solder/place
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -601,11 +660,22 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       if (e.key === 'z' || e.key === 'Z') {
         e.preventDefault();
         fitCameraToCircuit();
+      } else if ((e.key === 'r' || e.key === 'R') && ((toolMode === 'place' && pendingPlaceType) || draggingLibraryType)) {
+        e.preventDefault();
+        setPlaceRotationDeg((prev) => (prev + 90) % 360);
+      } else if (e.key === 'Escape') {
+        if (wireStartHole) {
+          setWireStartHole(null);
+        } else if (solderStartHole) {
+          setSolderStartHole(null);
+        } else if (toolMode === 'place' && pendingPlaceType) {
+          onCancelPlace();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [fitCameraToCircuit]);
+  }, [fitCameraToCircuit, wireStartHole, solderStartHole, toolMode, pendingPlaceType, draggingLibraryType, onCancelPlace]);
 
   // === Initialize Three.js WebGL Viewport once ===
   useEffect(() => {
@@ -672,7 +742,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     controls.dampingFactor = 0.08;
     controls.minDistance = 2.8;
     controls.maxDistance = 96;
-    controls.maxPolarAngle = Math.PI * 0.98;
+    controls.maxPolarAngle = Math.PI * 0.485;
     controls.minPolarAngle = 0.03;
     controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
     controls.mouseButtons = {
@@ -776,16 +846,249 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     hoverStripInst.renderOrder = 19;
     boardInnerGroup.add(hoverStripInst);
 
+    const placePinRingGeo = new THREE.RingGeometry(0.115, 0.185, 24);
+    placePinRingGeo.rotateX(-Math.PI / 2);
+    const placePinRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
+    const placePinRingInst = new THREE.InstancedMesh(placePinRingGeo, placePinRingMat, 48);
+    placePinRingInst.count = 0;
+    placePinRingInst.frustumCulled = false;
+    placePinRingInst.renderOrder = 22;
+    boardInnerGroup.add(placePinRingInst);
+
+    const wireStartRingGeo = new THREE.RingGeometry(0.135, 0.22, 24);
+    wireStartRingGeo.rotateX(-Math.PI / 2);
+    const wireStartRingMat = new THREE.MeshBasicMaterial({
+      color: 0x1fd2e7,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+    });
+    const wireStartRing = new THREE.Mesh(wireStartRingGeo, wireStartRingMat);
+    wireStartRing.visible = false;
+    wireStartRing.renderOrder = 23;
+    boardInnerGroup.add(wireStartRing);
+
+    const wireEndRingGeo = new THREE.RingGeometry(0.11, 0.20, 24);
+    wireEndRingGeo.rotateX(-Math.PI / 2);
+    const wireEndRingMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.94,
+      depthTest: false,
+    });
+    const wireEndRing = new THREE.Mesh(wireEndRingGeo, wireEndRingMat);
+    wireEndRing.visible = false;
+    wireEndRing.renderOrder = 23;
+    boardInnerGroup.add(wireEndRing);
+
     const previewWireGeo = new THREE.BufferGeometry();
     const previewWireMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
-      roughness: 0.35,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 0.35,
+      roughness: 0.28,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.9,
     });
     const previewWireMesh = new THREE.Mesh(previewWireGeo, previewWireMat);
     previewWireMesh.visible = false;
     boardInnerGroup.add(previewWireMesh);
+
+    // Translucent 3D Holographic Ghost Preview Group for exact component placement
+    const ghostRoot = new THREE.Group();
+    ghostRoot.visible = false;
+    ghostRoot.renderOrder = 25;
+    boardInnerGroup.add(ghostRoot);
+
+    let ghostCacheKey = '';
+    let ghostBuiltGroup: THREE.Group | null = null;
+    let ghostAnchorWorld = new THREE.Vector3();
+    let ghostDisposables: Array<{ dispose: () => void }> = [];
+    let ghostMaterials: THREE.MeshStandardMaterial[] = [];
+
+    const clearGhost = () => {
+      if (ghostBuiltGroup) {
+        ghostRoot.remove(ghostBuiltGroup);
+        ghostBuiltGroup = null;
+      }
+      ghostDisposables.forEach((d) => {
+        try {
+          d.dispose();
+        } catch {
+          // ignore
+        }
+      });
+      ghostDisposables = [];
+      ghostMaterials = [];
+      ghostCacheKey = '';
+      ghostRoot.visible = false;
+    };
+
+    const ensureGhostForComponent = (
+      type: ComponentType,
+      anchor: string,
+      compProps: BreadboardComponent['props'] | undefined,
+      cur: typeof propsRef.current
+    ) => {
+      const rot = compProps?.rotationDeg ?? 0;
+      const isWs = anchor.startsWith('ws:');
+      const cacheKey = `${type}|${rot}|${isWs ? 'ws' : 'bd'}|${cur.boardStyle}|${cur.mergedBoards ? 1 : 0}`;
+      if (ghostBuiltGroup && ghostCacheKey === cacheKey) return true;
+
+      clearGhost();
+      const holeOpts = {
+        mergedBoards: cur.mergedBoards,
+        protoConfig: cur.protoConfig,
+        boardStyle: cur.boardStyle,
+      };
+      const cat = COMPONENT_CATALOG[type];
+      if (!cat) return false;
+      const refAnchor = isWs
+        ? makeWorkspaceAnchor(100, 100, cur.snapPrecision)
+        : normalizeAnchorForPlacement(type, anchor, compProps, cur.protoConfig, cur.boardStyle);
+      const refPins = isWs
+        ? []
+        : computePinHoles(type, refAnchor, compProps, '__ghost__', cur.protoConfig, cur.boardStyle) ?? [refAnchor];
+
+      const dummyComp: BreadboardComponent = {
+        id: '__ghost__',
+        type,
+        anchorHole: refAnchor,
+        pinHoles: refPins,
+        props: { ...(compProps ?? {}), rotationDeg: rot },
+      };
+
+      const built = buildCircuitScene3D({
+        dualBoard: cur.dualBoard,
+        boardCount: cur.boardCount,
+        mergedBoards: cur.mergedBoards,
+        bridgePowerRails: cur.bridgePowerRails,
+        boardStyle: cur.boardStyle,
+        protoConfig: cur.protoConfig,
+        components: [dummyComp],
+        wires: [],
+        snapshot: {
+          holes: {},
+          leds: {},
+          rgbLeds: {},
+          resistors: {},
+          capacitors: {},
+          actuators: {},
+          sevenSegs: {},
+          componentTempsC: {},
+          icDiagnostics: [],
+          alerts: [],
+          serialLogs: [],
+          shortCircuit: false,
+          rail5VActive: false,
+          icMemory: {},
+          tickCount: 0,
+        },
+        selectedId: null,
+        probedHole: null,
+        highlightedNetId: null,
+        texCache,
+        isSoftwareGl,
+        ghostOnly: true,
+      });
+
+      const okHex = 0x1fd2e7;
+      built.handles.disposables.forEach((d) => ghostDisposables.push(d));
+      built.root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.castShadow = false;
+          m.receiveShadow = false;
+          m.raycast = () => undefined;
+          const ghostMat = new THREE.MeshStandardMaterial({
+            color: okHex,
+            emissive: okHex,
+            emissiveIntensity: 0.42,
+            roughness: 0.25,
+            metalness: 0.1,
+            transparent: true,
+            opacity: 0.46,
+            depthWrite: false,
+          });
+          m.material = ghostMat;
+          m.renderOrder = 26;
+          ghostMaterials.push(ghostMat);
+          ghostDisposables.push(ghostMat);
+        }
+      });
+
+      if (isWs) {
+        const ws = parseWorkspaceAnchor(refAnchor);
+        const wSvg = cat.widthPx ?? 140;
+        const hSvg = cat.heightPx ?? 96;
+        ghostAnchorWorld = ws
+          ? svgToWorld(ws.x + wSvg / 2, ws.y + hSvg / 2, cur.totalSvgWidth, cur.totalSvgHeight)
+          : new THREE.Vector3();
+      } else {
+        const pt = getHoleCoords(refAnchor, [dummyComp], holeOpts);
+        ghostAnchorWorld = pt
+          ? svgToWorld(pt.x, pt.y, cur.totalSvgWidth, cur.totalSvgHeight)
+          : new THREE.Vector3();
+      }
+
+      ghostBuiltGroup = built.root;
+      ghostCacheKey = cacheKey;
+      ghostRoot.add(ghostBuiltGroup);
+      return true;
+    };
+
+    const positionGhost = (
+      targetAnchor: string,
+      type: ComponentType,
+      compProps: BreadboardComponent['props'] | undefined,
+      hasConflict: boolean,
+      cur: typeof propsRef.current
+    ) => {
+      if (!ensureGhostForComponent(type, targetAnchor, compProps, cur)) {
+        ghostRoot.visible = false;
+        return;
+      }
+      const isWs = targetAnchor.startsWith('ws:');
+      const cat = COMPONENT_CATALOG[type];
+      let targetWorld: THREE.Vector3 | null = null;
+      if (isWs) {
+        const ws = parseWorkspaceAnchor(targetAnchor);
+        const wSvg = cat?.widthPx ?? 140;
+        const hSvg = cat?.heightPx ?? 96;
+        if (ws) targetWorld = svgToWorld(ws.x + wSvg / 2, ws.y + hSvg / 2, cur.totalSvgWidth, cur.totalSvgHeight);
+      } else {
+        const pt = getHoleCoords(targetAnchor, componentsRef.current, {
+          mergedBoards: cur.mergedBoards,
+          protoConfig: cur.protoConfig,
+          boardStyle: cur.boardStyle,
+        });
+        if (pt) targetWorld = svgToWorld(pt.x, pt.y, cur.totalSvgWidth, cur.totalSvgHeight);
+      }
+      if (!targetWorld) {
+        ghostRoot.visible = false;
+        return;
+      }
+      const tintHex = hasConflict ? 0xef4444 : 0x1fd2e7;
+      for (const gm of ghostMaterials) {
+        gm.color.setHex(tintHex);
+        gm.emissive.setHex(tintHex);
+        gm.opacity = hasConflict ? 0.56 : 0.46;
+      }
+      ghostRoot.position.set(
+        targetWorld.x - ghostAnchorWorld.x,
+        0.04,
+        targetWorld.z - ghostAnchorWorld.z
+      );
+      ghostRoot.visible = true;
+    };
 
     // Guided Tutorial 3D Hole Highlights & Wire Guides
     const tutPrimaryGeo = new THREE.RingGeometry(0.125, 0.215, 24);
@@ -881,6 +1184,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       } | null,
       hoverPrimary,
       hoverStripInst,
+      placePinRingInst,
       tutPrimaryInst,
       tutPrimaryMat,
       tutBeaconInst,
@@ -888,7 +1192,116 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       tutSecondaryInst,
       tutWireGroup,
       previewWireMesh,
+      wireEndRing,
       lastPreviewKey: '',
+      updateGhostFromDrag: (clientX: number, clientY: number, compType: ComponentType | null) => {
+        if (!compType || !COMPONENT_CATALOG[compType]) {
+          clearGhost();
+          placePinRingInst.count = 0;
+          lastDragClientRef.current = null;
+          return;
+        }
+        lastDragClientRef.current = { x: clientX, y: clientY, type: compType };
+        const { boardHole, boardSvgPt } = sampleBoardPlane(clientX, clientY);
+        const cur = propsRef.current;
+        const cat = COMPONENT_CATALOG[compType];
+        const previewProps: BreadboardComponent['props'] = { rotationDeg: placeRotationRef.current };
+        if (cat.placement === 'workspace' && boardSvgPt) {
+          const anchor = makeWorkspaceAnchor(
+            boardSvgPt.x - (cat.widthPx ?? 140) / 2,
+            boardSvgPt.y - (cat.heightPx ?? 90) / 2,
+            cur.snapPrecision
+          );
+          placePinRingInst.count = 0;
+          positionGhost(anchor, compType, previewProps, false, cur);
+          const key = `drag-ws|${anchor}|${placeRotationRef.current}`;
+          if (lastPlaceKeyRef.current !== key) {
+            lastPlaceKeyRef.current = key;
+            setHoverPlaceInfo({ anchorShort: cur.lang === 'ar' ? 'السطح' : 'Bench', pinsSummary: cat.shortName, hasConflict: false });
+          }
+          return;
+        }
+        if (boardHole) {
+          const anchor = normalizeAnchorForPlacement(compType, boardHole, previewProps, cur.protoConfig, cur.boardStyle);
+          const targetPins =
+            computePinHoles(compType, anchor, previewProps, '__ghost__', cur.protoConfig, cur.boardStyle) ?? [anchor];
+          const occupied = new Set<string>();
+          for (const c of componentsRef.current) {
+            for (const ph of c.pinHoles ?? []) occupied.add(ph);
+          }
+          let ringCount = 0;
+          let hasConflict = false;
+          const holeOpts = { mergedBoards: cur.mergedBoards, protoConfig: cur.protoConfig, boardStyle: cur.boardStyle };
+          const ringY = BOARD_TOP_Y + 0.025;
+          const _okC = new THREE.Color(0x1fd2e7);
+          const _errC = new THREE.Color(0xef4444);
+          for (const ph of targetPins.slice(0, 48)) {
+            const cpt = getHoleCoords(ph, componentsRef.current, holeOpts);
+            if (!cpt) continue;
+            const isOcc = occupied.has(ph);
+            if (isOcc) hasConflict = true;
+            const cwp = svgToWorld(cpt.x, cpt.y, cur.totalSvgWidth, cur.totalSvgHeight);
+            _dummy.position.set(cwp.x, ringY + 0.008, cwp.z);
+            _dummy.scale.setScalar(isOcc ? 1.18 : 1.0);
+            _dummy.updateMatrix();
+            placePinRingInst.setMatrixAt(ringCount, _dummy.matrix);
+            placePinRingInst.setColorAt(ringCount, isOcc ? _errC : _okC);
+            ringCount++;
+          }
+          _dummy.scale.setScalar(1);
+          placePinRingInst.count = ringCount;
+          placePinRingInst.instanceMatrix.needsUpdate = true;
+          if (placePinRingInst.instanceColor) placePinRingInst.instanceColor.needsUpdate = true;
+          positionGhost(anchor, compType, previewProps, hasConflict, cur);
+          const anchorShort = anchor.replace(/^\d+:/, '').replace(/^B\d+:/, '');
+          const shortPins = targetPins.map((p) => p.replace(/^\d+:/, '').replace(/^B\d+:/, ''));
+          const pinsSummary =
+            shortPins.length <= 4 ? shortPins.join(' · ') : `${shortPins[0]}..${shortPins[shortPins.length - 1]} (${shortPins.length}p)`;
+          const key = `drag|${anchor}|${pinsSummary}|${hasConflict ? 1 : 0}|${placeRotationRef.current}`;
+          if (lastPlaceKeyRef.current !== key) {
+            lastPlaceKeyRef.current = key;
+            setHoverPlaceInfo({ anchorShort, pinsSummary, hasConflict });
+          }
+        } else {
+          ghostRoot.visible = false;
+          placePinRingInst.count = 0;
+        }
+      },
+      getSnappedDrop: (clientX: number, clientY: number, compType: ComponentType) => {
+        const cur = propsRef.current;
+        const cat = COMPONENT_CATALOG[compType];
+        if (!cat) return null;
+        const { boardHole, boardSvgPt } = sampleBoardPlane(clientX, clientY);
+        const rotProps = placeRotationRef.current ? { rotationDeg: placeRotationRef.current } : undefined;
+        if (cat.placement === 'workspace' && boardSvgPt) {
+          const anchor = makeWorkspaceAnchor(
+            boardSvgPt.x - (cat.widthPx ?? 140) / 2,
+            boardSvgPt.y - (cat.heightPx ?? 90) / 2,
+            cur.snapPrecision
+          );
+          return { anchor, props: rotProps };
+        }
+        if (boardHole) {
+          const anchor = normalizeAnchorForPlacement(compType, boardHole, rotProps, cur.protoConfig, cur.boardStyle);
+          return { anchor, props: rotProps };
+        }
+        return null;
+      },
+      refreshGhostRotation: () => {
+        const last = lastDragClientRef.current;
+        if (last && propsRef.current.draggingLibraryType === last.type) {
+          ctxObj.updateGhostFromDrag(last.x, last.y, last.type);
+        }
+      },
+      clearGhost: () => {
+        ghostRoot.visible = false;
+        placePinRingInst.count = 0;
+        lastDragClientRef.current = null;
+        if (lastPlaceKeyRef.current !== '') {
+          lastPlaceKeyRef.current = '';
+          setHoverPlaceInfo(null);
+        }
+      },
     };
     threeCtxRef.current = ctxObj;
 
@@ -936,11 +1349,13 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       let boardSvgPt: { x: number; y: number } | null = null;
       if (_localRay.intersectPlane(activePlane, planeIntersect)) {
         boardSvgPt = worldToSvg(planeIntersect.x, planeIntersect.z, cur.totalSvgWidth, cur.totalSvgHeight);
+        // Slightly more forgiving magnetic snap radius when wiring or placing parts
+        const snapRadius = cur.toolMode === 'wire' || cur.toolMode === 'bus' ? 32 : cur.toolMode === 'place' ? 28 : 24;
         boardHole = findNearestHole(
           boardSvgPt.x,
           boardSvgPt.y,
           cur.boardCount,
-          24,
+          snapRadius,
           componentsRef.current,
           holeOpts
         );
@@ -948,7 +1363,10 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       return { boardHole, boardSvgPt };
     };
 
-    const updateHoverFeedback = (boardHole: string | null) => {
+    const updateHoverFeedback = (
+      boardHole: string | null,
+      activeDragComp?: { compId: string; isWorkspace: boolean } | null
+    ) => {
       const cur = propsRef.current;
       const holeOpts = {
         mergedBoards: cur.mergedBoards,
@@ -1007,6 +1425,76 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         }
       }
 
+      // Live 3D destination pin preview rings for placing OR dragging a board-mounted component
+      let previewType: ComponentType | null = null;
+      let previewProps: BreadboardComponent['props'] | undefined = undefined;
+      let excludeId: string | null = null;
+
+      if (activeDragComp && !activeDragComp.isWorkspace) {
+        const dragged = componentsRef.current.find((c) => c.id === activeDragComp.compId);
+        if (dragged) {
+          previewType = dragged.type;
+          previewProps = dragged.props;
+          excludeId = dragged.id;
+        }
+      } else if (cur.toolMode === 'place' && cur.pendingPlaceType) {
+        const cat = COMPONENT_CATALOG[cur.pendingPlaceType];
+        if (cat.placement !== 'workspace') {
+          previewType = cur.pendingPlaceType;
+          previewProps = { rotationDeg: placeRotationRef.current };
+        }
+      }
+
+      if (!previewType || !boardHole) {
+        placePinRingInst.count = 0;
+        ghostRoot.visible = false;
+        if (lastPlaceKeyRef.current !== '') {
+          lastPlaceKeyRef.current = '';
+          setHoverPlaceInfo(null);
+        }
+      } else {
+        const anchor = normalizeAnchorForPlacement(previewType, boardHole, previewProps, cur.protoConfig, cur.boardStyle);
+        const targetPins = computePinHoles(previewType, anchor, previewProps, excludeId ?? 'temp', cur.protoConfig, cur.boardStyle) ?? [anchor];
+        const occupied = new Set<string>();
+        for (const c of componentsRef.current) {
+          if (c.id === excludeId) continue;
+          for (const ph of c.pinHoles ?? []) occupied.add(ph);
+        }
+        let ringCount = 0;
+        let hasConflict = false;
+        for (const ph of targetPins.slice(0, 48)) {
+          const cpt = getHoleCoords(ph, componentsRef.current, holeOpts);
+          if (!cpt) continue;
+          const isOcc = occupied.has(ph);
+          if (isOcc) hasConflict = true;
+          const cwp = svgToWorld(cpt.x, cpt.y, cur.totalSvgWidth, cur.totalSvgHeight);
+          _dummy.position.set(cwp.x, ringY + (onBot ? -0.008 : 0.008), cwp.z);
+          _dummy.scale.setScalar(isOcc ? 1.18 : 1.0);
+          _dummy.updateMatrix();
+          placePinRingInst.setMatrixAt(ringCount, _dummy.matrix);
+          placePinRingInst.setColorAt(ringCount, isOcc ? _conflictPinColor : _okPinColor);
+          ringCount++;
+        }
+        _dummy.scale.setScalar(1);
+        placePinRingInst.count = ringCount;
+        placePinRingInst.instanceMatrix.needsUpdate = true;
+        if (placePinRingInst.instanceColor) placePinRingInst.instanceColor.needsUpdate = true;
+
+        positionGhost(anchor, previewType, previewProps, hasConflict, cur);
+
+        const anchorShort = anchor.replace(/^\d+:/, '').replace(/^B\d+:/, '');
+        const shortPins = targetPins.map((p) => p.replace(/^\d+:/, '').replace(/^B\d+:/, ''));
+        const pinsSummary =
+          shortPins.length <= 4
+            ? shortPins.join(' · ')
+            : `${shortPins[0]}..${shortPins[shortPins.length - 1]} (${shortPins.length}p)`;
+        const key = `${anchor}|${pinsSummary}|${hasConflict ? 1 : 0}`;
+        if (lastPlaceKeyRef.current !== key) {
+          lastPlaceKeyRef.current = key;
+          setHoverPlaceInfo({ anchorShort, pinsSummary, hasConflict });
+        }
+      }
+
       // Live 3D curved preview wire or molten solder bridge preview while connecting start -> hover
       const startH =
         cur.toolMode === 'solder' && cur.solderSubMode === 'bridge'
@@ -1015,30 +1503,63 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
           ? wireStartRef.current
           : null;
       const isSolderBridgePreview = cur.toolMode === 'solder' && cur.solderSubMode === 'bridge';
+      // Persistent 3D anchor ring on wire start hole while orbiting or choosing target
+      if (startH && (cur.toolMode === 'wire' || cur.toolMode === 'bus' || (cur.toolMode === 'solder' && cur.solderSubMode === 'bridge'))) {
+        const sp = getHoleCoords(startH, componentsRef.current, holeOpts);
+        if (sp) {
+          const swp = svgToWorld(sp.x, sp.y, cur.totalSvgWidth, cur.totalSvgHeight);
+          wireStartRingMat.color.set(isSolderBridgePreview ? '#CBD5E1' : cur.activeWireColor);
+          wireStartRing.position.set(swp.x, ringY + (onBot ? -0.01 : 0.01), swp.z);
+          wireStartRing.visible = true;
+        } else {
+          wireStartRing.visible = false;
+        }
+      } else {
+        wireStartRing.visible = false;
+      }
+
       if (startH && boardHole && startH !== boardHole) {
-        const previewCol = isSolderBridgePreview ? '#CBD5E1' : cur.activeWireColor;
+        const sameNet =
+          !isSolderBridgePreview &&
+          getConnectedBoardHoles(startH, cur.protoConfig, trackCutsRef.current, cur.boardStyle).includes(boardHole);
+        const previewCol = isSolderBridgePreview ? '#CBD5E1' : sameNet ? '#F59E0B' : cur.activeWireColor;
+        const c2 = getHoleCoords(boardHole, componentsRef.current, holeOpts);
+        if (c2) {
+          const w2 = svgToWorld(c2.x, c2.y, cur.totalSvgWidth, cur.totalSvgHeight);
+          wireEndRingMat.color.set(sameNet ? '#F59E0B' : '#10B981');
+          wireEndRing.position.set(w2.x, ringY + (onBot ? -0.012 : 0.012), w2.z);
+          wireEndRing.visible = true;
+        } else {
+          wireEndRing.visible = false;
+        }
         const key = `${startH}|${boardHole}|${previewCol}|${isSolderBridgePreview ? 1 : 0}|${onBot ? 1 : 0}|${cur.mergedBoards ? 1 : 0}`;
         if (ctxObj.lastPreviewKey !== key) {
           ctxObj.lastPreviewKey = key;
           const c1 = getHoleCoords(startH, componentsRef.current, holeOpts);
-          const c2 = getHoleCoords(boardHole, componentsRef.current, holeOpts);
           if (c1 && c2) {
             const w1 = svgToWorld(c1.x, c1.y, cur.totalSvgWidth, cur.totalSvgHeight);
             const w2 = svgToWorld(c2.x, c2.y, cur.totalSvgWidth, cur.totalSvgHeight);
             const dist = w1.distanceTo(w2);
-            const arch = isSolderBridgePreview ? Math.min(0.18, 0.06 + dist * 0.04) : Math.min(2.0, Math.max(0.45, dist * 0.22));
-            const curve = buildWireCurve(w1, w2, arch, undefined, {
-              layer: onBot || isSolderBridgePreview ? 'bottom' : 'top',
-              bottomY: BOARD_BOTTOM_Y,
-            });
-            previewWireMesh.geometry.dispose();
-            previewWireMesh.geometry = new THREE.TubeGeometry(curve, 20, isSolderBridgePreview ? 0.065 : 0.04, 8, false);
-            previewWireMat.color.set(previewCol);
-            previewWireMesh.visible = true;
+            if (dist >= 0.025) {
+              const arch = isSolderBridgePreview ? Math.min(0.18, 0.06 + dist * 0.04) : Math.min(1.65, Math.max(0.46, dist * 0.22));
+              const curve = buildWireCurve(w1, w2, arch, undefined, {
+                layer: onBot || isSolderBridgePreview ? 'bottom' : 'top',
+                bottomY: BOARD_BOTTOM_Y,
+              });
+              previewWireMesh.geometry.dispose();
+              previewWireMesh.geometry = new THREE.TubeGeometry(curve, 24, isSolderBridgePreview ? 0.065 : 0.048, 10, false);
+              previewWireMat.color.set(previewCol);
+              previewWireMat.emissive.set(previewCol);
+              previewWireMat.emissiveIntensity = sameNet ? 0.48 : 0.28;
+              previewWireMesh.visible = true;
+            } else {
+              previewWireMesh.visible = false;
+            }
           }
         }
       } else {
         previewWireMesh.visible = false;
+        wireEndRing.visible = false;
         ctxObj.lastPreviewKey = '';
       }
     };
@@ -1202,25 +1723,37 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
 
       if (dragState.kind === 'wireHandle') {
         const { boardSvgPt } = sampleBoardPlane(e.clientX, e.clientY);
-        if (boardSvgPt) {
-          const next = [...dragState.waypoints];
-          next[dragState.handleIdx] = { x: Math.round(boardSvgPt.x), y: Math.round(boardSvgPt.y) };
-          dragState.waypoints = next;
-          cur.onUpdateWire(dragState.wireId, { waypoints: next });
+        if (boardSvgPt && Number.isFinite(boardSvgPt.x) && Number.isFinite(boardSvgPt.y)) {
+          const sx = snapWireBendCoord(boardSvgPt.x);
+          const sy = snapWireBendCoord(boardSvgPt.y);
+          const prevPt = dragState.waypoints[dragState.handleIdx];
+          if (!prevPt || prevPt.x !== sx || prevPt.y !== sy) {
+            const next = [...dragState.waypoints];
+            next[dragState.handleIdx] = { x: sx, y: sy };
+            dragState.waypoints = next;
+            cur.onUpdateWire(dragState.wireId, { waypoints: next });
+            setDraggingLabel(`Bend (${sx}, ${sy})`);
+          }
         }
         return;
       }
 
       if (dragState.kind === 'comp') {
+        const activeCompDrag = { compId: dragState.compId, isWorkspace: dragState.isWorkspace };
         const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
         if (dist > 14) {
           dragState.moved = true;
           const { boardHole, boardSvgPt } = sampleBoardPlane(e.clientX, e.clientY);
-          updateHoverFeedback(boardHole);
-          if (dragState.isWorkspace && boardSvgPt) {
+          updateHoverFeedback(boardHole, activeCompDrag);
+          if (activeCompDrag.isWorkspace && boardSvgPt) {
             setDraggingLabel('Drop module on bench');
           } else if (boardHole) {
-            setDraggingLabel(`Move to ${boardHole}`);
+            const comp = componentsRef.current.find((c) => c.id === activeCompDrag.compId);
+            const anchor = comp
+              ? normalizeAnchorForPlacement(comp.type, boardHole, comp.props, cur.protoConfig, cur.boardStyle)
+              : boardHole;
+            const shortAnchor = anchor.replace(/^\d+:/, '').replace(/^B\d+:/, '');
+            setDraggingLabel(`→ ${shortAnchor}${lastPlaceKeyRef.current.endsWith('|1') ? ' · Occupied!' : ''}`);
             if (isTouchOrPenPointer(e.pointerType)) {
               circuitHaptics.vibrateHoleSnap(boardHole);
             }
@@ -1305,6 +1838,12 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         controls.enabled = true;
         dragState = { kind: 'none' };
         setDraggingLabel(null);
+        placePinRingInst.count = 0;
+        ghostRoot.visible = false;
+        if (lastPlaceKeyRef.current !== '') {
+          lastPlaceKeyRef.current = '';
+          setHoverPlaceInfo(null);
+        }
 
         if (wasMoved) {
           const { boardHole, boardSvgPt } = sampleBoardPlane(e.clientX, e.clientY);
@@ -1329,17 +1868,19 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
 
       if (cur.toolMode === 'place' && cur.pendingPlaceType && boardSvgPt) {
         const cat = COMPONENT_CATALOG[cur.pendingPlaceType];
+        const rotProps = placeRotationRef.current ? { rotationDeg: placeRotationRef.current } : undefined;
         if (cat.placement === 'workspace') {
           const anchor = makeWorkspaceAnchor(
             boardSvgPt.x - (cat.widthPx ?? 140) / 2,
             boardSvgPt.y - (cat.heightPx ?? 90) / 2,
             cur.snapPrecision
           );
-          cur.onPlaceComponent(cur.pendingPlaceType, anchor);
+          cur.onPlaceComponent(cur.pendingPlaceType, anchor, rotProps);
         } else if (boardHole) {
-          const anchor = normalizeAnchorForPlacement(cur.pendingPlaceType, boardHole, undefined, cur.protoConfig, cur.boardStyle);
-          cur.onPlaceComponent(cur.pendingPlaceType, anchor);
+          const anchor = normalizeAnchorForPlacement(cur.pendingPlaceType, boardHole, rotProps, cur.protoConfig, cur.boardStyle);
+          cur.onPlaceComponent(cur.pendingPlaceType, anchor, rotProps);
         }
+        ghostRoot.visible = false;
         return;
       }
 
@@ -1377,32 +1918,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
           (h) => h.object.userData?.solderJointId || h.object.userData?.solderBridgeId
         );
 
-        if (cur.solderSubMode === 'cutters') {
-          const wireHit = sHits.find((h) => h.object.userData?.wireId && !String(h.object.userData.wireId).startsWith('bat'));
-          if (wireHit?.object.userData?.wireId) {
-            cur.onDeleteWire(wireHit.object.userData.wireId as string);
-            playSolderSizzle(230);
-          } else if (solderHit?.object.userData?.solderBridgeId) {
-            cur.onDesolderBridge?.(solderHit.object.userData.solderBridgeId as string);
-          }
-          return;
-        }
-
-        if (cur.solderSubMode === 'tweezers') {
-          const compHit = sHits.find((h) => h.object.userData?.compId);
-          if (compHit?.object.userData?.compId) {
-            const cid = compHit.object.userData.compId as string;
-            cur.onSelect(cid);
-            const comp = componentsRef.current.find((c) => c.id === cid);
-            if (comp) {
-              const nextRot = ((comp.props.rotationDeg ?? 0) + 90) % 360;
-              cur.onUpdateCompProps(cid, { rotationDeg: nextRot });
-            }
-          }
-          return;
-        }
-
-        if (cur.solderSubMode === 'desolder' || cur.solderSubMode === 'wick') {
+        if (cur.solderSubMode === 'desolder') {
           if (solderHit?.object.userData?.solderJointId) {
             cur.onDesolderJoint?.(solderHit.object.userData.solderJointId as string);
             if (solderHoverWorldRef.current) triggerSolderMeltBurst(ctxObj.solderRig, solderHoverWorldRef.current);
@@ -1444,11 +1960,10 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
           return;
         }
 
-        // Pin Solder, Hot-Air Reflow, Paste Syringe, or Flux Pen
+        // Pin Solder or Hot-Air Reflow
         if (boardHole) {
           const effTemp = cur.solderSubMode === 'hot_air' ? Math.max(330, cur.solderTempC) : cur.solderTempC;
           if (cur.solderSubMode === 'hot_air') {
-            // Reflow target hole plus immediate connected strip pins on component
             const compHit = sHits.find((h) => h.object.userData?.compId);
             if (compHit?.object.userData?.compId) {
               const comp = componentsRef.current.find((c) => c.id === compHit.object.userData.compId);
@@ -1614,7 +2129,28 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
           boardInnerGroup.updateMatrixWorld(true);
           const localPt = boardInnerGroup.worldToLocal(_tmpVec.copy(wireHit.point));
           const pt = worldToSvg(localPt.x, localPt.z, cur.totalSvgWidth, cur.totalSvgHeight);
-          const next = [...(w.waypoints ?? []), { x: Math.round(pt.x), y: Math.round(pt.y) }];
+          const snapped = { x: snapWireBendCoord(pt.x), y: snapWireBendCoord(pt.y) };
+          const existingWps = w.waypoints ?? [];
+          const holeOpts = {
+            mergedBoards: cur.mergedBoards,
+            protoConfig: cur.protoConfig,
+            boardStyle: cur.boardStyle,
+          };
+          const cStart = getHoleCoords(w.fromHole, componentsRef.current, holeOpts);
+          const cEnd = getHoleCoords(w.toHole, componentsRef.current, holeOpts);
+          let insertIdx = existingWps.length;
+          if (cStart && cEnd && existingWps.length > 0) {
+            const chain = [cStart, ...existingWps, cEnd];
+            let bestDist = Infinity;
+            for (let i = 0; i < chain.length - 1; i++) {
+              const d = distSqPointToSeg(snapped.x, snapped.y, chain[i].x, chain[i].y, chain[i + 1].x, chain[i + 1].y);
+              if (d < bestDist) {
+                bestDist = d;
+                insertIdx = i;
+              }
+            }
+          }
+          const next = [...existingWps.slice(0, insertIdx), snapped, ...existingWps.slice(insertIdx)];
           cur.onUpdateWire(wireId, { waypoints: next });
           cur.onSelect(wireId);
         }
@@ -1750,9 +2286,8 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         rigArm.wristSpindle.rotation.x = sf.curFlipRad;
       }
 
-      // Automatically hide ESD bench mat when orbiting underneath for 360° solder inspection
-      const isUnder = camera.position.y < BOARD_BOTTOM_Y - 0.1;
-      workbench.visible = !isUnder;
+      // Keep workbench visible and camera strictly above the model plane
+      workbench.visible = true;
 
       if (ctxObj.handles) {
         updateDynamic3DHandles(
@@ -1786,7 +2321,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         visible: curFrame.toolMode === 'solder' && Boolean(solderHoverWorldRef.current),
         targetWorld: solderHoverWorldRef.current,
         tempC: curFrame.solderTempC,
-        isDesolder: curFrame.solderSubMode === 'desolder' || curFrame.solderSubMode === 'wick',
+        isDesolder: curFrame.solderSubMode === 'desolder',
         solderMode: curFrame.solderSubMode,
         dtSec,
       });
@@ -1797,7 +2332,21 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         tutBeaconMat.opacity = 0.42 + 0.45 * pulse;
       }
 
+      // Gentle magnetic pulse on active wire start & target rings
+      if (wireStartRing.visible) {
+        const s = 1.0 + 0.14 * Math.sin(now * 0.007);
+        wireStartRing.scale.set(s, 1, s);
+      }
+      if (wireEndRing.visible) {
+        const e = 1.0 + 0.16 * Math.sin(now * 0.009 + 1.2);
+        wireEndRing.scale.set(e, 1, e);
+      }
+
       controls.update();
+      const minCamY = Math.max(BOARD_TOP_Y + 0.08, 0.28);
+      if (camera.position.y < minCamY) {
+        camera.position.y = minCamY;
+      }
       if (composer) composer.render();
       else renderer.render(scene, camera);
 
@@ -1838,6 +2387,33 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       const outW = aspect >= 1 ? longEdge : Math.round(longEdge * aspect);
       const outH = aspect >= 1 ? Math.round(longEdge / aspect) : longEdge;
 
+      // Save and temporarily hide transient UI helpers so exported screenshots are spotless
+      const prevHoverVis = hoverPrimary.visible;
+      const prevStripVis = hoverStripInst.visible;
+      const prevPlacePinVis = placePinRingInst.visible;
+      const prevWireStartVis = wireStartRing.visible;
+      const prevWireEndVis = wireEndRing.visible;
+      const prevGhostVis = ghostRoot.visible;
+      const prevTutPriVis = tutPrimaryInst.visible;
+      const prevTutBeaVis = tutBeaconInst.visible;
+      const prevTutSecVis = tutSecondaryInst.visible;
+      const prevTutWireVis = tutWireGroup.visible;
+      const prevSolderVis = ctxObj.solderRig.root.visible;
+      const prevSmokeVis = ctxObj.solderRig.smokeGroup.visible;
+
+      hoverPrimary.visible = false;
+      hoverStripInst.visible = false;
+      placePinRingInst.visible = false;
+      wireStartRing.visible = false;
+      wireEndRing.visible = false;
+      ghostRoot.visible = false;
+      tutPrimaryInst.visible = false;
+      tutBeaconInst.visible = false;
+      tutSecondaryInst.visible = false;
+      tutWireGroup.visible = false;
+      ctxObj.solderRig.root.visible = false;
+      ctxObj.solderRig.smokeGroup.visible = false;
+
       try {
         renderer.setPixelRatio(1);
         renderer.setSize(outW, outH, false);
@@ -1853,6 +2429,19 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         });
         return { blob, width: outW, height: outH };
       } finally {
+        hoverPrimary.visible = prevHoverVis;
+        hoverStripInst.visible = prevStripVis;
+        placePinRingInst.visible = prevPlacePinVis;
+        wireStartRing.visible = prevWireStartVis;
+        wireEndRing.visible = prevWireEndVis;
+        ghostRoot.visible = prevGhostVis;
+        tutPrimaryInst.visible = prevTutPriVis;
+        tutBeaconInst.visible = prevTutBeaVis;
+        tutSecondaryInst.visible = prevTutSecVis;
+        tutWireGroup.visible = prevTutWireVis;
+        ctxObj.solderRig.root.visible = prevSolderVis;
+        ctxObj.solderRig.smokeGroup.visible = prevSmokeVis;
+
         renderer.setPixelRatio(origPixelRatio);
         renderer.setSize(origW, origH, false);
         camera.aspect = origW / origH;
@@ -1916,6 +2505,9 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       scene.remove(tutPrimaryInst, tutBeaconInst, tutSecondaryInst, tutWireGroup);
       previewWireMesh.geometry.dispose();
       previewWireMat.dispose();
+      wireEndRingGeo.dispose();
+      wireEndRingMat.dispose();
+      clearGhost();
       matGeo.dispose();
       matMat.dispose();
       envTarget.dispose();
@@ -1974,9 +2566,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
   useEffect(() => {
     const ctx = threeCtxRef.current;
     if (!ctx) return;
-    const bgVal =
-      customColors?.viewportBgHex ??
-      (studioTheme === 'light-schematic' ? '#dbe3ee' : studioTheme === 'high-contrast' ? '#050507' : '#111926');
+    const bgVal = customColors?.viewportBgHex ?? '#090B0F';
     ctx.scene.background = new THREE.Color(bgVal);
     ctx.scene.fog = new THREE.Fog(bgVal, 48, 130);
     const esdTex = getEsdMatTexture(ctx.texCache, studioTheme, customColors?.viewportBgHex);
@@ -2033,40 +2623,13 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     if (sizeScale > 1.02) {
       rawOffset.multiplyScalar(sizeScale);
     }
-    startCameraTransition(goalTarget.clone().add(rawOffset), goalTarget);
+    const goalPos = goalTarget.clone().add(rawOffset);
+    const minY = Math.max(BOARD_TOP_Y + 0.8, goalTarget.y + 0.5);
+    if (goalPos.y < minY) {
+      goalPos.y = Math.max(minY, Math.abs(rawOffset.y));
+    }
+    startCameraTransition(goalPos, goalTarget);
   }, [externalCameraPreset, startCameraTransition]);
-
-  const mountedMcadGroupRef = useRef<THREE.Group | null>(null);
-  const mountedMcadDisposeRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    const ctx = threeCtxRef.current;
-    if (!ctx) return;
-
-    if (mountedMcadGroupRef.current) {
-      ctx.scene.remove(mountedMcadGroupRef.current);
-      mountedMcadGroupRef.current = null;
-    }
-    if (mountedMcadDisposeRef.current) {
-      mountedMcadDisposeRef.current();
-      mountedMcadDisposeRef.current = null;
-    }
-
-    if (!mountedMcad) return;
-    const built = buildMcadGroup3D(mountedMcad, { mountedUnderBoard: true });
-    mountedMcadGroupRef.current = built.group;
-    mountedMcadDisposeRef.current = built.dispose;
-    ctx.scene.add(built.group);
-
-    return () => {
-      if (mountedMcadGroupRef.current && threeCtxRef.current) {
-        threeCtxRef.current.scene.remove(mountedMcadGroupRef.current);
-      }
-      mountedMcadDisposeRef.current?.();
-      mountedMcadGroupRef.current = null;
-      mountedMcadDisposeRef.current = null;
-    };
-  }, [mountedMcad]);
 
   // === Optional MCAD-Style 4-DOF Robotic Arm Holder with Rotating Flip Wrist ===
   const holderGroupRef = useRef<THREE.Group | null>(null);
@@ -2585,6 +3148,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       const w1 = svgToWorld(c1.x, c1.y, totalSvgWidth, totalSvgHeight);
       const w2 = svgToWorld(c2.x, c2.y, totalSvgWidth, totalSvgHeight);
       const dist = w1.distanceTo(w2);
+      if (dist < 0.025) continue;
       const arch = Math.min(2.15, Math.max(0.55, dist * 0.24));
       const curve = buildWireCurve(w1, w2, arch);
       const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.034, 8, false);
@@ -2634,49 +3198,21 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     ctx.isAnimatingCam = true;
   }, [tutorialFocusNonce, tutorialTarget, mergedBoards, protoConfig, boardStyle, totalSvgWidth, totalSvgHeight, fitCameraToCircuit]);
 
-  // Drag & Drop from Component Drawer onto 3D Board
+  // Drag & Drop from Component Drawer onto 3D Board (uses exact same plane/snap math as the live ghost preview)
   const handleDropFromDrawer = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const compType = e.dataTransfer.getData('application/protolab-component') as ComponentType;
-    if (!compType || !COMPONENT_CATALOG[compType]) return;
+    const compType = (e.dataTransfer.getData('application/protolab-component') || propsRef.current.draggingLibraryType || '') as ComponentType;
     const ctx = threeCtxRef.current;
-    if (!ctx) return;
-
-    const cur = propsRef.current;
-    const rect = ctx.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1
-    );
-    const rc = new THREE.Raycaster();
-    rc.setFromCamera(ndc, ctx.camera);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -BOARD_TOP_Y);
-    const pt = new THREE.Vector3();
-    if (!rc.ray.intersectPlane(plane, pt)) return;
-
-    const svgPt = worldToSvg(pt.x, pt.z, cur.totalSvgWidth, cur.totalSvgHeight);
-    const cat = COMPONENT_CATALOG[compType];
-    if (cat.placement === 'workspace') {
-      const anchor = makeWorkspaceAnchor(
-        svgPt.x - (cat.widthPx ?? 140) / 2,
-        svgPt.y - (cat.heightPx ?? 90) / 2,
-        cur.snapPrecision
-      );
-      onPlaceComponent(compType, anchor);
-    } else {
-      const hole = findNearestHole(
-        svgPt.x,
-        svgPt.y,
-        cur.boardCount,
-        36,
-        componentsRef.current,
-        { mergedBoards: cur.mergedBoards, protoConfig: cur.protoConfig, boardStyle: cur.boardStyle }
-      );
-      if (hole) {
-        const anchor = normalizeAnchorForPlacement(compType, hole, undefined, cur.protoConfig, cur.boardStyle);
-        onPlaceComponent(compType, anchor);
-      }
+    if (!compType || !COMPONENT_CATALOG[compType] || !ctx) {
+      ctx?.clearGhost();
+      return;
     }
+
+    const snapped = ctx.getSnappedDrop(e.clientX, e.clientY, compType);
+    if (snapped) {
+      onPlaceComponent(compType, snapped.anchor, snapped.props);
+    }
+    ctx.clearGhost();
   }, [onPlaceComponent]);
 
   const hoveredInfo = useMemo(() => {
@@ -2691,9 +3227,17 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
     <div
       className="relative w-full h-full overflow-hidden studio-inset select-none"
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('application/protolab-component')) {
+        if (draggingLibraryType || e.dataTransfer.types.includes('application/protolab-component')) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
+          if (draggingLibraryType) {
+            threeCtxRef.current?.updateGhostFromDrag(e.clientX, e.clientY, draggingLibraryType);
+          }
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          threeCtxRef.current?.clearGhost();
         }
       }}
       onDrop={handleDropFromDrawer}
@@ -2703,42 +3247,119 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
 
       {contextLost && (
         <div className="absolute inset-0 z-40 flex items-center justify-center studio-surface text-sm text-[var(--text-primary)]">
-          Restoring 3D WebGL context...
+          {isAr ? 'جاري استعادة عرض 3D...' : 'Restoring 3D WebGL context...'}
         </div>
       )}
 
-      {/* Placement / Wiring / Hover Snap Banners (solid theme surfaces, zero backdrop-blur) */}
-      {toolMode === 'place' && pendingPlaceType && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 sm:gap-3 rounded-xl studio-surface border border-amber-500/50 px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-lg">
-          <span className="truncate">
-            Tap board to place{' '}
-            <strong className="text-amber-500">{COMPONENT_CATALOG[pendingPlaceType].name}</strong>
-          </span>
-          <button
-            type="button"
-            onClick={onCancelPlace}
-            className="shrink-0 min-h-[28px] px-2.5 py-0.5 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[var(--text-secondary)] font-medium"
+      {/* Placement / Library Drag Ghost / Wiring / Hover Snap Banners (solid theme surfaces, zero backdrop-blur) */}
+      {(() => {
+        const activeGhostType =
+          (toolMode === 'place' && pendingPlaceType) || draggingLibraryType || null;
+        if (!activeGhostType || !COMPONENT_CATALOG[activeGhostType]) return null;
+        const isDraggingLib = Boolean(draggingLibraryType && !(toolMode === 'place' && pendingPlaceType));
+        return (
+          <div
+            className={`pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 sm:gap-2.5 rounded-xl studio-surface px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-lg border ${
+              hoverPlaceInfo?.hasConflict ? 'border-rose-500/60' : 'border-[var(--accent-primary)]/50'
+            }`}
           >
-            Cancel
-          </button>
-        </div>
-      )}
+            <span className="truncate">
+              {isDraggingLib
+                ? isAr
+                  ? 'إفلات'
+                  : 'Drop'
+                : isAr
+                ? 'وضع'
+                : 'Place'}{' '}
+              <strong className="text-[var(--accent-primary)]">{COMPONENT_CATALOG[activeGhostType].shortName}</strong>
+              {hoverPlaceInfo ? (
+                <span
+                  className={`ms-1.5 font-mono-tech font-bold ${
+                    hoverPlaceInfo.hasConflict ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  → {hoverPlaceInfo.anchorShort} [{hoverPlaceInfo.pinsSummary}]
+                  {hoverPlaceInfo.hasConflict ? (isAr ? ' · مشغول' : ' · Occupied') : ''}
+                </span>
+              ) : (
+                <span className="ms-1.5 opacity-65">
+                  {isAr ? '· حرّك المؤشر فوق اللوحة' : '· Move over board'}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPlaceRotationDeg((prev) => (prev + 90) % 360)}
+              title={isAr ? 'تدوير 90° (اختصار R)' : 'Rotate 90° (Shortcut: R)'}
+              className="shrink-0 min-h-[28px] px-2 py-0.5 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono-tech text-[10.5px] font-semibold flex items-center gap-1 whitespace-nowrap"
+            >
+              <RotateCw className="w-3 h-3 text-[var(--accent-primary)]" />
+              <span>{placeRotationDeg}°</span>
+            </button>
+            {!isDraggingLib && (
+              <button
+                type="button"
+                onClick={onCancelPlace}
+                className="shrink-0 min-h-[28px] px-2.5 py-0.5 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[var(--text-secondary)] font-medium whitespace-nowrap"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
-      {(toolMode === 'wire' || toolMode === 'bus') && (
-        <div className="pointer-events-none absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface border border-[var(--border-subtle)] px-3 py-1.5 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-md">
-          <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: activeWireColor }} />
-          <span className="truncate">
-            {wireStartHole
-              ? `From ${wireStartHole} → Tap target hole`
-              : toolMode === 'bus'
-              ? `Tap start & end holes for ${busWidth}-wire bus`
-              : 'Tap two holes or pins to wire'}
-          </span>
-        </div>
-      )}
+      {(toolMode === 'wire' || toolMode === 'bus') && (() => {
+        const sameNet =
+          Boolean(wireStartHole && hoveredHole && wireStartHole !== hoveredHole) &&
+          ((snapshot.holes[wireStartHole!]?.netId &&
+            snapshot.holes[hoveredHole!]?.netId &&
+            snapshot.holes[wireStartHole!]?.netId === snapshot.holes[hoveredHole!]?.netId) ||
+            getConnectedBoardHoles(wireStartHole!, protoConfig, trackCuts, boardStyle).includes(hoveredHole!));
+        const startShort = wireStartHole ? wireStartHole.replace(/^\d+:/, '').replace(/^B\d+:/, '') : '';
+        const endShort = hoveredHole ? hoveredHole.replace(/^\d+:/, '').replace(/^B\d+:/, '') : '';
+        return (
+          <div
+            className={`pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface px-3 py-1.5 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-md border ${
+              sameNet ? 'border-amber-500/60' : 'border-[var(--accent-primary)]/40'
+            }`}
+          >
+            <span
+              className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: sameNet ? '#F59E0B' : activeWireColor }}
+            />
+            <span className="truncate">
+              {wireStartHole
+                ? sameNet
+                  ? isAr
+                    ? `⚠ ${startShort} → ${endShort} · نفس العقدة`
+                    : `⚠ ${startShort} → ${endShort} · Same node`
+                  : isAr
+                  ? `من ${startShort}${endShort && hoveredHole !== wireStartHole ? ` → ${endShort}` : ' ← اختر نقطة النهاية'}`
+                  : `From ${startShort}${endShort && hoveredHole !== wireStartHole ? ` → ${endShort}` : ' → Tap target hole'}`
+                : toolMode === 'bus'
+                ? isAr
+                  ? `اختر نقطتي البداية والنهاية لناقل ${busWidth} أسلاك`
+                  : `Tap start & end holes for ${busWidth}-wire bus`
+                : isAr
+                ? 'اضغط على ثقبين أو طرفين لتوصيل سلك'
+                : 'Tap two holes or pins to wire'}
+            </span>
+            {wireStartHole && (
+              <button
+                type="button"
+                onClick={() => setWireStartHole(null)}
+                className="shrink-0 min-h-[26px] px-2.5 py-0.5 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[var(--text-secondary)] font-medium whitespace-nowrap"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {toolMode === 'net' && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface border border-cyan-500/40 px-3 py-1.5 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-md">
+        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface border border-[var(--accent-primary)]/45 px-3 py-1.5 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-md">
           <span className="truncate">{highlightedNetId ? `Net: ${highlightedNetId}` : 'Tap node or wire in 3D to inspect net'}</span>
           {highlightedNetId && (
             <button
@@ -2753,7 +3374,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
       )}
 
       {toolMode === 'label' && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar flex items-center gap-1.5 rounded-xl studio-surface border border-cyan-500/50 px-3 py-1.5 text-xs text-[var(--text-primary)] shadow-xl">
+        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar flex items-center gap-1.5 rounded-xl studio-surface border border-[var(--accent-primary)]/50 px-3 py-1.5 text-xs text-[var(--text-primary)] shadow-xl">
           <span className="font-semibold text-[var(--accent-primary)] whitespace-nowrap">LBL:</span>
           <input
             type="text"
@@ -2801,12 +3422,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                 ['joint', 'Iron'],
                 ['bridge', 'Bridge'],
                 ['desolder', 'Pump'],
-                ['wick', 'Wick'],
                 ['hot_air', 'Hot-Air'],
-                ['paste_syringe', 'Paste'],
-                ['flux', 'Flux'],
-                ['tweezers', 'Tweezers'],
-                ['cutters', 'Cutters'],
               ] as const
             ).map(([m, lbl]) => (
               <button
@@ -2815,8 +3431,8 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                 onClick={() => onChangeSolderSubMode?.(m)}
                 className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
                   solderSubMode === m
-                    ? m === 'desolder' || m === 'wick' || m === 'cutters'
-                      ? 'bg-cyan-500 text-slate-950 font-semibold'
+                    ? m === 'desolder'
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold'
                       : m === 'hot_air'
                       ? 'bg-rose-500 text-white font-semibold'
                       : 'bg-orange-500 text-slate-950 font-semibold'
@@ -2827,7 +3443,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
               </button>
             ))}
           </div>
-          {solderSubMode !== 'desolder' && solderSubMode !== 'cutters' && solderSubMode !== 'tweezers' && (
+          {solderSubMode !== 'desolder' && (
             <div className="flex items-center gap-2 pl-1 border-l border-[var(--border-subtle)]">
               <input
                 type="range"
@@ -2861,7 +3477,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
               Bridge {solderStartHole} → tap target
             </span>
           )}
-          {onAutoSolderPins && solderSubMode !== 'desolder' && solderSubMode !== 'cutters' && (
+          {onAutoSolderPins && solderSubMode !== 'desolder' && (
             <button
               type="button"
               onClick={onAutoSolderPins}
@@ -2900,9 +3516,9 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                   if (threeCtxRef.current) threeCtxRef.current.controls.enabled = true;
                   setRadialMenu(null);
                 }}
-                className="px-2.5 py-1.5 rounded-lg studio-elevated text-xs text-[var(--text-primary)] flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg studio-elevated text-xs text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
               >
-                <RotateCw className="w-3.5 h-3.5 text-cyan-500" /> Rotate
+                <RotateCw className="w-3.5 h-3.5 text-[var(--accent-primary)]" /> {isAr ? 'تدوير' : 'Rotate'}
               </button>
               <button
                 type="button"
@@ -2911,9 +3527,9 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                   if (threeCtxRef.current) threeCtxRef.current.controls.enabled = true;
                   setRadialMenu(null);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-500 flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-500 flex items-center gap-1 whitespace-nowrap"
               >
-                <Trash2 className="w-3.5 h-3.5" /> Delete
+                <Trash2 className="w-3.5 h-3.5" /> {isAr ? 'حذف' : 'Delete'}
               </button>
             </>
           )}
@@ -2926,9 +3542,9 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                   if (threeCtxRef.current) threeCtxRef.current.controls.enabled = true;
                   setRadialMenu(null);
                 }}
-                className="px-2.5 py-1.5 rounded-lg studio-elevated text-xs text-emerald-500 flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg studio-elevated text-xs text-emerald-500 flex items-center gap-1 whitespace-nowrap"
               >
-                <Wrench className="w-3.5 h-3.5" /> Probe
+                <Wrench className="w-3.5 h-3.5" /> {isAr ? 'فحص' : 'Probe'}
               </button>
               <button
                 type="button"
@@ -2937,9 +3553,9 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
                   if (threeCtxRef.current) threeCtxRef.current.controls.enabled = true;
                   setRadialMenu(null);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-orange-500/15 border border-orange-500/40 text-xs text-orange-500 flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-500/15 border border-orange-500/40 text-xs text-orange-500 flex items-center gap-1 whitespace-nowrap"
               >
-                <Flame className="w-3.5 h-3.5" /> Solder
+                <Flame className="w-3.5 h-3.5" /> {isAr ? 'لحام' : 'Solder'}
               </button>
             </>
           )}
@@ -2956,59 +3572,65 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         </div>
       )}
 
-      {/* Compact Collapsible Bottom Camera Bar (Theme-aware solid surface, Tinkercad Presets + Flip Board + Fit Z) */}
+      {/* Compact Collapsible Bottom Camera Bar (Top-hemisphere presets only — underside view blocked) */}
       <div className="pointer-events-auto absolute bottom-2.5 lg:bottom-4 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar flex items-center gap-0.5 sm:gap-1 rounded-xl studio-surface border border-[var(--border-subtle)] p-1 shadow-xl">
         {hudOpen && (
           <>
-            {(['iso', 'top', 'bottom', 'front', 'side'] as CameraPreset[]).map((p) => (
+            {(['iso', 'top', 'front', 'side'] as CameraPreset[]).map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => applyCameraPreset(p)}
-                title={p === 'bottom' ? 'Flip underneath to inspect copper solder side' : `${p.toUpperCase()} camera view`}
-                className={`min-h-[36px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg text-[11px] font-mono-tech font-semibold uppercase transition-colors shrink-0 ${
+                title={
+                  isAr
+                    ? p === 'iso'
+                      ? 'منظور ثلاثي الأبعاد'
+                      : p === 'top'
+                      ? 'عرض علوي'
+                      : p === 'front'
+                      ? 'عرض أمامي'
+                      : 'عرض جانبي'
+                    : `${p.toUpperCase()} camera view`
+                }
+                className={`min-h-[36px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg text-[11px] font-mono-tech font-semibold uppercase transition-colors shrink-0 whitespace-nowrap ${
                   activePreset === p
                     ? 'studio-accent-btn'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] studio-elevated'
                 }`}
               >
-                {p === 'bottom' ? 'BTM' : p}
+                {p}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => {
-                if (onFlipBoard) {
-                  if (!boardHolder) setActivePreset(isBoardFlipped ? 'top' : 'bottom');
-                  onFlipBoard();
-                } else {
-                  applyCameraPreset(activePreset === 'bottom' ? 'top' : 'bottom');
-                }
-              }}
-              title="Flip Board Top/Bottom (Shortcut: B)"
-              className="min-h-[36px] sm:min-h-[34px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-mono-tech font-semibold text-amber-500 studio-elevated shrink-0"
-            >
-              <FlipVertical2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Flip (B)</span>
-            </button>
+            {workspaceMode === 'solder' && boardHolder && (
+              <button
+                type="button"
+                onClick={() => onFlipBoard?.()}
+                title={isAr ? 'قلب اللوحة على الحامل (B)' : 'Flip Board on Holder (Shortcut: B)'}
+                className="min-h-[36px] sm:min-h-[34px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-mono-tech font-semibold text-amber-500 studio-elevated shrink-0 whitespace-nowrap"
+              >
+                <FlipVertical2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isAr ? 'قلب (B)' : 'Flip (B)'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={fitCameraToCircuit}
-              title="Fit to Circuit (Shortcut: Z)"
-              className={`min-h-[36px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center gap-1 text-[11px] font-mono-tech font-semibold transition-colors shrink-0 ${
+              title={isAr ? 'احتواء الدائرة (Z)' : 'Fit to Circuit (Shortcut: Z)'}
+              className={`min-h-[36px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center gap-1 text-[11px] font-mono-tech font-semibold transition-colors shrink-0 whitespace-nowrap ${
                 activePreset === 'fit'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] studio-elevated'
               }`}
             >
               <Maximize2 className="w-3.5 h-3.5" />
-              <span>FIT</span>
+              <span>{isAr ? 'احتواء' : 'FIT'}</span>
               <span className="hidden sm:inline">(Z)</span>
             </button>
             <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5 shrink-0" />
             <button
               type="button"
-              aria-label="Zoom In"
+              aria-label={isAr ? 'تكبير' : 'Zoom In'}
+              title={isAr ? 'تكبير' : 'Zoom In'}
               onClick={() => zoomCamera(0.78)}
               className="min-h-[36px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] rounded-lg flex items-center justify-center text-[var(--text-primary)] studio-elevated shrink-0"
             >
@@ -3016,7 +3638,8 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
             </button>
             <button
               type="button"
-              aria-label="Zoom Out"
+              aria-label={isAr ? 'تصغير' : 'Zoom Out'}
+              title={isAr ? 'تصغير' : 'Zoom Out'}
               onClick={() => zoomCamera(1.28)}
               className="min-h-[36px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] rounded-lg flex items-center justify-center text-[var(--text-primary)] studio-elevated shrink-0"
             >
@@ -3024,7 +3647,8 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
             </button>
             <button
               type="button"
-              aria-label="Reset 3D View"
+              aria-label={isAr ? 'إعادة ضبط العرض' : 'Reset 3D View'}
+              title={isAr ? 'إعادة ضبط العرض' : 'Reset 3D View'}
               onClick={() => applyCameraPreset('iso')}
               className="min-h-[36px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] studio-elevated shrink-0"
             >
@@ -3034,7 +3658,7 @@ export const Breadboard3DCanvas: React.FC<Breadboard3DCanvasProps> = ({
         )}
         <button
           type="button"
-          aria-label={hudOpen ? 'Hide camera controls' : 'Show camera controls'}
+          aria-label={hudOpen ? (isAr ? 'إخفاء أزرار الكاميرا' : 'Hide camera controls') : (isAr ? 'إظهار أزرار الكاميرا' : 'Show camera controls')}
           onClick={() => setHudOpen((o) => !o)}
           className="min-h-[36px] min-w-[36px] sm:min-h-[34px] sm:min-w-[34px] rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] studio-elevated shrink-0"
         >

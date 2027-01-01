@@ -46,6 +46,7 @@ interface ComponentDrawerProps {
   onToggleOpen: () => void;
   pendingPlaceType: ComponentType | null;
   onPickComponent: (type: ComponentType) => void;
+  onDragStartComponent?: (type: ComponentType | null) => void;
   variant?: 'responsive' | 'desktop-embedded' | 'mobile-sheet';
   lang?: StudioLang;
   protoConfig?: ProtoBoardConfig;
@@ -97,11 +98,23 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
   );
 }
 
+let _transparentDragImg: HTMLImageElement | null = null;
+function getTransparentDragImage(): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  if (!_transparentDragImg) {
+    const img = new Image();
+    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    _transparentDragImg = img;
+  }
+  return _transparentDragImg;
+}
+
 export const ComponentDrawer: React.FC<ComponentDrawerProps> = ({
   open,
   onToggleOpen,
   pendingPlaceType,
   onPickComponent,
+  onDragStartComponent,
   variant = 'responsive',
   lang = 'en',
   protoConfig,
@@ -645,6 +658,13 @@ export const ComponentDrawer: React.FC<ComponentDrawerProps> = ({
             </button>
           </div>
         )}
+        {/* Subtle drag-to-board discoverability hint on desktop */}
+        {!isMobile && !isSpecialTab && (
+          <div className="flex items-center justify-between text-[10px] opacity-60 px-0.5">
+            <span>{lang === 'ar' ? 'اسحب للوحة لمعاينة شفافة دقيقة أو اضغط' : 'Drag to board for ghost snap, or click'}</span>
+            <span className="font-mono-tech">R</span>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Results List */}
@@ -876,7 +896,13 @@ export const ComponentDrawer: React.FC<ComponentDrawerProps> = ({
                       onDragStart={(e) => {
                         e.dataTransfer.setData('application/protolab-component', item.type);
                         e.dataTransfer.effectAllowed = 'copy';
+                        const ghostImg = getTransparentDragImage();
+                        if (ghostImg && typeof e.dataTransfer.setDragImage === 'function') {
+                          e.dataTransfer.setDragImage(ghostImg, 0, 0);
+                        }
+                        onDragStartComponent?.(item.type);
                       }}
+                      onDragEnd={() => onDragStartComponent?.(null)}
                       onClick={() => {
                         onPickComponent(item.type);
                         if (isMobile) onToggleOpen();
@@ -916,7 +942,13 @@ export const ComponentDrawer: React.FC<ComponentDrawerProps> = ({
                     onDragStart={(e) => {
                       e.dataTransfer.setData('application/protolab-component', item.type);
                       e.dataTransfer.effectAllowed = 'copy';
+                      const ghostImg = getTransparentDragImage();
+                      if (ghostImg && typeof e.dataTransfer.setDragImage === 'function') {
+                        e.dataTransfer.setDragImage(ghostImg, 0, 0);
+                      }
+                      onDragStartComponent?.(item.type);
                     }}
+                    onDragEnd={() => onDragStartComponent?.(null)}
                     onClick={() => {
                       onPickComponent(item.type);
                       if (isMobile) onToggleOpen();

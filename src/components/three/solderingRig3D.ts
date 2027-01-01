@@ -288,12 +288,6 @@ export function updateSolderingIronRig(
   } else if (solderMode === 'hot_air') {
     rig.tipMat.emissive.setHex(0xf43f5e);
     rig.tipMat.emissiveIntensity = 0.45 + hotNorm * 1.1;
-  } else if (solderMode === 'flux' || solderMode === 'paste_syringe') {
-    rig.tipMat.emissive.setHex(0xeab308);
-    rig.tipMat.emissiveIntensity = 0.35;
-  } else if (solderMode === 'tweezers' || solderMode === 'cutters') {
-    rig.tipMat.emissive.setHex(0x38bdf8);
-    rig.tipMat.emissiveIntensity = 0.2;
   } else {
     rig.tipMat.emissive.setHex(tempC > 395 ? 0xff3b00 : 0xf97316);
     rig.tipMat.emissiveIntensity = 0.1 + hotNorm * 0.95 + (rig.heatTimer > 0 ? 0.45 : 0);

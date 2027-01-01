@@ -82,11 +82,16 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
   const [tab, setTab] = useState<InstrumentTab>('scope');
   const [timeDivMs, setTimeDivMs] = useState<number>(1000);
   const [voltsDiv, setVoltsDiv] = useState<number>(2);
+  const [hDivs, setHDivs] = useState<number>(4);
   const [triggerV, setTriggerV] = useState<number>(2.5);
   const [triggerEdge, setTriggerEdge] = useState<TriggerEdge>('RISING');
   const [showCursors, setShowCursors] = useState<boolean>(false);
   const [cursor1Pct, setCursor1Pct] = useState<number>(25);
   const [cursor2Pct, setCursor2Pct] = useState<number>(75);
+  const [vCursor1Pct, setVCursor1Pct] = useState<number>(75);
+  const [vCursor2Pct, setVCursor2Pct] = useState<number>(25);
+  const [hoverPct, setHoverPct] = useState<number | null>(null);
+  const [hoverVolts, setHoverVolts] = useState<number | null>(null);
   const [protocol, setProtocol] = useState<LogicProtocol>('UART');
   const [dmmMode, setDmmMode] = useState<DmmMode>('DCV');
   const [minimized, setMinimized] = useState<boolean>(
@@ -95,8 +100,9 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
 
   const lastBeepRef = useRef<number>(0);
 
-  const windowMs = timeDivMs * 4;
-  const maxVolts = voltsDiv * 3;
+  const vDivs = 3;
+  const windowMs = timeDivMs * hDivs;
+  const maxVolts = voltsDiv * vDivs;
 
   const ch1Probe = components.find((c) => c.type === 'SCOPE_CH1');
   const ch2Probe = components.find((c) => c.type === 'SCOPE_CH2');
@@ -185,8 +191,40 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
     const v1 = sampleAtPct(cursor1Pct);
     const v2 = sampleAtPct(cursor2Pct);
     const dv = v1 !== null && v2 !== null ? v2 - v1 : null;
-    return { dtMs, v1, v2, dv };
-  }, [cursor1Pct, cursor2Pct, windowMs, visibleSamples, scopeStartT]);
+    const freqHz = dtMs > 0.01 ? 1000 / dtMs : null;
+
+    // True RMS voltage on CH1 between T1 and T2
+    const tMin = scopeStartT + (Math.min(cursor1Pct, cursor2Pct) / 100) * windowMs;
+    const tMax = scopeStartT + (Math.max(cursor1Pct, cursor2Pct) / 100) * windowMs;
+    const bandPts: Array<{ t: number; v: number }> = [];
+    for (const s of visibleSamples) {
+      if (s.t >= tMin && s.t <= tMax && s.ch1 !== null && Number.isFinite(s.ch1)) {
+        bandPts.push({ t: s.t, v: s.ch1 });
+      }
+    }
+    let vRms: number | null = null;
+    if (bandPts.length === 1) {
+      vRms = Math.abs(bandPts[0].v);
+    } else if (bandPts.length >= 2) {
+      let weightedSq = 0;
+      let totalDt = 0;
+      for (let i = 1; i < bandPts.length; i++) {
+        const segDt = Math.max(0, bandPts[i].t - bandPts[i - 1].t);
+        if (segDt > 0) {
+          weightedSq += 0.5 * (bandPts[i - 1].v * bandPts[i - 1].v + bandPts[i].v * bandPts[i].v) * segDt;
+          totalDt += segDt;
+        }
+      }
+      vRms =
+        totalDt > 0
+          ? Math.sqrt(weightedSq / totalDt)
+          : Math.sqrt(bandPts.reduce((acc, p) => acc + p.v * p.v, 0) / bandPts.length);
+    }
+
+    const vc1 = (vCursor1Pct / 100) * maxVolts;
+    const vc2 = (vCursor2Pct / 100) * maxVolts;
+    return { dtMs, v1, v2, dv, freqHz, vRms, vc1, vc2, vcdv: vc1 - vc2 };
+  }, [cursor1Pct, cursor2Pct, vCursor1Pct, vCursor2Pct, windowMs, visibleSamples, scopeStartT, maxVolts]);
 
   // Protocol Decoder for Logic Analyzer
   const decodedFrames = useMemo(() => {
@@ -479,27 +517,40 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
       {tab === 'scope' && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono-tech opacity-85">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               <span>T/Div:</span>
               {[250, 500, 1000, 2000].map((ms) => (
                 <button
                   key={ms}
                   type="button"
                   onClick={() => setTimeDivMs(ms)}
-                  className={`px-1.5 py-0.5 rounded ${timeDivMs === ms ? 'bg-cyan-500/25 text-cyan-300 font-semibold' : 'hover:bg-slate-800'}`}
+                  className={`px-1 py-0.5 rounded ${timeDivMs === ms ? 'bg-cyan-500/25 text-cyan-300 font-semibold' : 'hover:bg-slate-800'}`}
                 >
                   {ms >= 1000 ? `${ms / 1000}s` : `${ms}m`}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
+              <span>Grid:</span>
+              {[4, 6, 8].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setHDivs(n)}
+                  className={`px-1 py-0.5 rounded ${hDivs === n ? 'bg-emerald-500/25 text-emerald-300 font-semibold' : 'hover:bg-slate-800'}`}
+                >
+                  {n}H
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-0.5">
               <span>V/Div:</span>
               {[1, 2, 5].map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setVoltsDiv(v)}
-                  className={`px-1.5 py-0.5 rounded ${voltsDiv === v ? 'bg-amber-500/25 text-amber-300 font-semibold' : 'hover:bg-slate-800'}`}
+                  className={`px-1 py-0.5 rounded ${voltsDiv === v ? 'bg-amber-500/25 text-amber-300 font-semibold' : 'hover:bg-slate-800'}`}
                 >
                   {v}V
                 </button>
@@ -507,14 +558,61 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#070B12] border border-slate-800 overflow-hidden relative">
-            <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[112px] block">
-              {[0.25, 0.5, 0.75].map((f) => (
-                <line key={f} x1={width * f} y1={0} x2={width * f} y2={height} stroke="#1E293B" strokeWidth={0.7} strokeDasharray="2 3" />
-              ))}
-              {[0.33, 0.66].map((f) => (
-                <line key={`h-${f}`} x1={0} y1={height * f} x2={width} y2={height * f} stroke="#1E293B" strokeWidth={0.7} strokeDasharray="2 3" />
-              ))}
+          <div dir="ltr" className="rounded-lg bg-[#070B12] border border-slate-800 overflow-hidden relative">
+            <svg
+              viewBox={`0 0 ${width} ${height + 12}`}
+              className="w-full h-[124px] block cursor-crosshair select-none"
+              onMouseMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const xSvg = ((e.clientX - rect.left) / Math.max(1, rect.width)) * width;
+                const ySvg = ((e.clientY - rect.top) / Math.max(1, rect.height)) * (height + 12);
+                setHoverPct(Math.max(0, Math.min(100, (xSvg / width) * 100)));
+                const plotY = Math.max(8, Math.min(height - 8, ySvg));
+                setHoverVolts(((height - 8 - plotY) / (height - 16)) * maxVolts);
+              }}
+              onMouseLeave={() => {
+                setHoverPct(null);
+                setHoverVolts(null);
+              }}
+            >
+              {/* Configurable horizontal time divisions */}
+              {Array.from({ length: hDivs + 1 }).map((_, idx) => {
+                const x = (idx / hDivs) * width;
+                const tMs = idx * timeDivMs;
+                const tLbl = tMs === 0 ? '0' : tMs >= 1000 ? `${(tMs / 1000).toFixed(tMs % 1000 === 0 ? 0 : 1)}s` : `${tMs}m`;
+                return (
+                  <g key={`hd-${idx}`}>
+                    {idx > 0 && idx < hDivs && (
+                      <line x1={x} y1={0} x2={x} y2={height} stroke="#1E293B" strokeWidth={0.7} strokeDasharray="2 3" />
+                    )}
+                    {(hDivs <= 6 || idx % 2 === 0 || idx === hDivs) && (
+                      <text
+                        x={x}
+                        y={height + 9}
+                        textAnchor={idx === 0 ? 'start' : idx === hDivs ? 'end' : 'middle'}
+                        fill="#64748B"
+                        fontSize={7.2}
+                        className="font-mono-tech"
+                      >
+                        {tLbl}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              {/* Vertical voltage divisions & labels */}
+              {Array.from({ length: vDivs + 1 }).map((_, idx) => {
+                const y = 8 + (idx / vDivs) * (height - 16);
+                const vVal = maxVolts - idx * voltsDiv;
+                return (
+                  <g key={`vd-${idx}`}>
+                    <line x1={0} y1={y} x2={width} y2={y} stroke={idx === vDivs ? '#334155' : '#1E293B'} strokeWidth={0.7} strokeDasharray={idx === vDivs ? undefined : '2 3'} />
+                    <text x={3} y={Math.max(7, y - 2)} fill="#64748B" fontSize={6.8} className="font-mono-tech">
+                      {vVal}V
+                    </text>
+                  </g>
+                );
+              })}
               {/* Trigger line */}
               {triggerEdge !== 'OFF' && (
                 <line
@@ -529,9 +627,41 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
               )}
               {path2 && <path d={path2} fill="none" stroke="#06B6D4" strokeWidth={1.8} strokeLinejoin="round" />}
               {path1 && <path d={path1} fill="none" stroke="#F59E0B" strokeWidth={2} strokeLinejoin="round" />}
+              {/* Hover crosshair */}
+              {hoverPct !== null && hoverVolts !== null && (
+                <>
+                  <line x1={(hoverPct / 100) * width} y1={0} x2={(hoverPct / 100) * width} y2={height} stroke="#94A3B8" strokeOpacity={0.4} strokeWidth={0.7} />
+                  <line x1={0} y1={height - 8 - (hoverVolts / maxVolts) * (height - 16)} x2={width} y2={height - 8 - (hoverVolts / maxVolts) * (height - 16)} stroke="#94A3B8" strokeOpacity={0.35} strokeWidth={0.7} strokeDasharray="2 2" />
+                </>
+              )}
+              {/* Interactive V1 & V2 voltage cursors */}
+              {showCursors && (() => {
+                const y1 = height - 8 - (vCursor1Pct / 100) * (height - 16);
+                const y2 = height - 8 - (vCursor2Pct / 100) * (height - 16);
+                return (
+                  <>
+                    <line x1={0} y1={y1} x2={width} y2={y1} stroke="#A78BFA" strokeWidth={1.1} strokeDasharray="3 2" />
+                    <text x={width - 36} y={Math.max(8, y1 - 2)} fill="#DDD6FE" fontSize={7} className="font-mono-tech">
+                      V1 {cursorMetrics.vc1.toFixed(1)}V
+                    </text>
+                    <line x1={0} y1={y2} x2={width} y2={y2} stroke="#38BDF8" strokeWidth={1.1} strokeDasharray="3 2" />
+                    <text x={width - 36} y={Math.min(height - 3, y2 + 8)} fill="#BAE6FD" fontSize={7} className="font-mono-tech">
+                      V2 {cursorMetrics.vc2.toFixed(1)}V
+                    </text>
+                  </>
+                );
+              })()}
               {/* Interactive T1 & T2 measurement cursors */}
               {showCursors && (
                 <>
+                  <rect
+                    x={(Math.min(cursor1Pct, cursor2Pct) / 100) * width}
+                    y={0}
+                    width={(Math.abs(cursor2Pct - cursor1Pct) / 100) * width}
+                    height={height}
+                    fill="#10B981"
+                    fillOpacity={0.07}
+                  />
                   <line x1={(cursor1Pct / 100) * width} y1={0} x2={(cursor1Pct / 100) * width} y2={height} stroke="#10B981" strokeWidth={1.4} strokeDasharray="3 2" />
                   <text x={(cursor1Pct / 100) * width + 3} y={11} fill="#10B981" fontSize={8} className="font-mono-tech">T1</text>
                   <line x1={(cursor2Pct / 100) * width} y1={0} x2={(cursor2Pct / 100) * width} y2={height} stroke="#EC4899" strokeWidth={1.4} strokeDasharray="3 2" />
@@ -539,6 +669,14 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
                 </>
               )}
             </svg>
+            {hoverPct !== null && hoverVolts !== null && (
+              <div className="pointer-events-none absolute top-1 right-1 rounded bg-slate-950/90 border border-slate-700/80 px-1.5 py-0.5 font-mono-tech text-[9.5px] text-slate-200 flex items-center gap-1.5">
+                <span className="text-slate-400">
+                  t={Math.round((hoverPct / 100) * windowMs)}ms
+                </span>
+                <span className="text-violet-300">{hoverVolts.toFixed(2)}V</span>
+              </div>
+            )}
             {!ch1Probe && !ch2Probe && (
               <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75 text-[11px] text-slate-400 text-center px-4">
                 Place CH1 or CH2 probe onto any hole or pin
@@ -578,16 +716,35 @@ export const InstrumentsDock: React.FC<InstrumentsDockProps> = ({
           </div>
 
           {showCursors && (
-            <div className="rounded-lg studio-inset p-2 space-y-1 text-[10px] font-mono-tech">
+            <div dir="ltr" className="rounded-lg studio-inset p-2 space-y-1.5 text-[10px] font-mono-tech">
               <div className="flex items-center gap-2">
-                <span className="text-emerald-400 w-6">T1</span>
+                <span className="text-emerald-400 w-5">T1</span>
                 <input type="range" min={2} max={98} value={cursor1Pct} onChange={(e) => setCursor1Pct(Number(e.target.value))} className="flex-1 accent-emerald-500 h-1" />
-                <span className="text-pink-400 w-6">T2</span>
+                <span className="text-pink-400 w-5">T2</span>
                 <input type="range" min={2} max={98} value={cursor2Pct} onChange={(e) => setCursor2Pct(Number(e.target.value))} className="flex-1 accent-pink-500 h-1" />
               </div>
-              <div className="flex justify-between text-slate-300">
-                <span>ΔT: {Math.round(cursorMetrics.dtMs)} ms</span>
-                <span>ΔV: {cursorMetrics.dv !== null ? `${cursorMetrics.dv >= 0 ? '+' : ''}${cursorMetrics.dv.toFixed(2)} V` : '--'}</span>
+              <div className="flex items-center gap-2">
+                <span className="text-violet-400 w-5">V1</span>
+                <input type="range" min={0} max={100} value={vCursor1Pct} onChange={(e) => setVCursor1Pct(Number(e.target.value))} className="flex-1 accent-violet-500 h-1" />
+                <span className="text-sky-400 w-5">V2</span>
+                <input type="range" min={0} max={100} value={vCursor2Pct} onChange={(e) => setVCursor2Pct(Number(e.target.value))} className="flex-1 accent-sky-500 h-1" />
+              </div>
+              <div className="flex flex-wrap justify-between gap-x-2.5 gap-y-0.5 text-slate-300">
+                <span>ΔT: {Math.round(cursorMetrics.dtMs)}ms</span>
+                <span className="text-cyan-400 font-semibold">
+                  Δf:{' '}
+                  {cursorMetrics.freqHz === null
+                    ? '-- Hz'
+                    : cursorMetrics.freqHz >= 1000
+                    ? `${(cursorMetrics.freqHz / 1000).toFixed(2)}kHz`
+                    : cursorMetrics.freqHz >= 1
+                    ? `${cursorMetrics.freqHz.toFixed(2)}Hz`
+                    : `${(cursorMetrics.freqHz * 1000).toFixed(1)}mHz`}
+                </span>
+                <span className="text-emerald-400 font-semibold">
+                  Vrms: {cursorMetrics.vRms !== null ? `${cursorMetrics.vRms.toFixed(2)}V` : '--'}
+                </span>
+                <span className="text-amber-300">ΔV: {cursorMetrics.vcdv >= 0 ? '+' : ''}{cursorMetrics.vcdv.toFixed(2)}V</span>
               </div>
             </div>
           )}

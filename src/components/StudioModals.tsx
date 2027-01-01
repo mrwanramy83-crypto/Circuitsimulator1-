@@ -21,6 +21,7 @@ import { parseHoleId } from '../engine/breadboard';
 import { BreadboardComponent, NetLabel, SolderBridge, Wire } from '../types/circuit';
 import {
   ACCENT_SWATCHES,
+  CAT_THEME_COLORS,
   CustomIcDefinition,
   CustomIcPinSpec,
   CustomModuleDefinition,
@@ -28,7 +29,6 @@ import {
   KeyActionId,
   normalizeStudioProfile,
   StudioProfile,
-  StudioTheme,
 } from '../types/studio';
 
 /* ================= 1. STUDIO CUSTOMIZATION SETTINGS MODAL ================= */
@@ -123,25 +123,35 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 font-semibold opacity-85">
-                <Palette className="w-3.5 h-3.5" /> {tr(lang, 'themeLabel')}
+                <Palette className="w-3.5 h-3.5" /> {lang === 'ar' ? 'تخصيص الألوان' : 'Color Customization'}
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {([
-                  ['dark-lab', tr(lang, 'darkLab')],
-                  ['light-schematic', tr(lang, 'lightSchematic')],
-                  ['high-contrast', tr(lang, 'highContrast')],
-                ] as Array<[StudioTheme, string]>).map(([th, lbl]) => (
-                  <button
-                    key={th}
-                    type="button"
-                    onClick={() => onUpdateProfile({ theme: th })}
-                    className={`py-2 px-2 rounded-lg font-medium ${
-                      profile.theme === th ? 'studio-accent-btn font-semibold' : 'studio-elevated'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={profile.customColors.accentHex}
+                  onChange={(e) =>
+                    onUpdateProfile({
+                      accentColor: e.target.value,
+                      customColors: { ...profile.customColors, accentHex: e.target.value },
+                    })
+                  }
+                  className="w-9 h-9 rounded-lg border border-[var(--border-subtle)] bg-transparent cursor-pointer p-0.5"
+                  aria-label="Custom accent color"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateProfile({
+                      theme: 'maro-cat',
+                      chromePresetId: 'maro-cat',
+                      accentColor: CAT_THEME_COLORS.accentHex,
+                      customColors: { ...CAT_THEME_COLORS },
+                    })
+                  }
+                  className="flex-1 py-2 px-3 rounded-lg font-medium studio-elevated hover:border-[var(--accent-primary)] border border-[var(--border-subtle)]"
+                >
+                  {lang === 'ar' ? 'استعادة ألوان القط' : 'Reset Cat Colors'}
+                </button>
               </div>
             </div>
 

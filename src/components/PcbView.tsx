@@ -9,6 +9,8 @@ import {
   Cpu,
   Download,
   Eye,
+  FileArchive,
+  FileSpreadsheet,
   GitBranch,
   Layers,
   MousePointer2,
@@ -19,24 +21,35 @@ import {
   Spline,
   Trash2,
   Wand2,
+  Wrench,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   autoRoutePcb,
   computePcbRatsnest,
-  generateExcellonDrill,
-  generateGerberLayer,
   generatePcbSvg,
   getAllWorldPads,
   getPcbFootprintSpec,
   PCB_MASK_PALETTE,
+  PcbDrcIssue,
   PcbWorldPad,
   runPcbDrc,
   snapMm,
   syncPcbWithCircuit,
 } from '../engine/pcb';
 import { buildGerberZipBytes, buildTonerTransferEtchPdf } from '../engine/fabExport';
+import {
+  computeDrillChartData,
+  generateDrillChartCsv,
+  generateDrillChartPdf,
+  generateDrillChartSvg,
+  generateExcellonDrillFile,
+  generateManufacturingGerber,
+  matchesPourNet,
+  slugifyPcbName,
+} from '../engine/pcbFabGerber';
+import { PcbManufacturingModal } from './PcbManufacturingModal';
 import {
   CircuitProject,
   PcbDesign,
@@ -68,18 +81,30 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain'
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 2500);
 }
 
 function downloadBinaryFile(filename: string, bytes: Uint8Array, mime = 'application/octet-stream') {
-  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+  const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 2500);
 }
 
 /** IPC-2221 external trace current capacity for 1oz Cu (35um), ΔT = 10°C */
@@ -96,11 +121,12 @@ export const PcbView: React.FC<PcbViewProps> = ({
   selectedId,
   onSelect,
   onChangePcb,
-  studioTheme,
+  studioTheme: _studioTheme,
   customColors,
 }) => {
-  const viewportBgHex = customColors?.viewportBgHex ?? (studioTheme === 'light-schematic' ? '#DCE4EE' : '#0E131D');
-  const gridLineHex = customColors?.gridLineHex ?? (studioTheme === 'light-schematic' ? '#94A3B8' : '#475569');
+  void _studioTheme;
+  const viewportBgHex = customColors?.viewportBgHex ?? '#090B0F';
+  const gridLineHex = customColors?.gridLineHex ?? '#1B3B44';
   const [subView, setSubView] = useState<'2d' | '3d'>('2d');
   const [tool, setTool] = useState<PcbTool>('select');
   const [activeLayer, setActiveLayer] = useState<PcbLayer>('F.Cu');
@@ -109,6 +135,7 @@ export const PcbView: React.FC<PcbViewProps> = ({
   const [showInspector, setShowInspector] = useState(
     () => typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [fabModalOpen, setFabModalOpen] = useState(false);
 
   const [showLayers, setShowLayers] = useState({
     topCu: true,
@@ -215,6 +242,89 @@ export const PcbView: React.FC<PcbViewProps> = ({
     onChangePcb({ ...pcb, traces: [], vias: [] });
     setRoutingDraft(null);
   };
+
+  const handleApplyDrcFix = useCallback(
+    (issue: PcbDrcIssue) => {
+      const fix = issue.fix;
+      if (!fix) return;
+
+      if (fix.kind === 'auto_route') {
+        const synced = syncPcbWithCircuit(pcb, project);
+        onChangePcb(autoRoutePcb(synced, project));
+        setRoutingDraft(null);
+        setDrcFocus(null);
+        return;
+      }
+
+      if (fix.kind === 'nudge_inbounds' && fix.componentId) {
+        const fp = pcb.footprints.find((f) => f.componentId === fix.componentId);
+        const comp = fp ? compMap.get(fp.componentId) : undefined;
+        if (!fp || !comp) return;
+        const spec = getPcbFootprintSpec(comp);
+        const rad = (fp.rotationDeg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const margin = 2.0;
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const pin of spec.pads) {
+          const rx = pin.dxMm * cos - pin.dyMm * sin;
+          const ry = pin.dxMm * sin + pin.dyMm * cos;
+          const wx = fp.xMm + rx;
+          const wy = fp.yMm + ry;
+          const padR = Math.max(pin.padW, pin.padH) / 2;
+          minX = Math.min(minX, wx - padR);
+          maxX = Math.max(maxX, wx + padR);
+          minY = Math.min(minY, wy - padR);
+          maxY = Math.max(maxY, wy + padR);
+        }
+
+        let shiftX = 0;
+        let shiftY = 0;
+        if (minX < margin) shiftX += margin - minX;
+        if (maxX + shiftX > pcb.widthMm - margin) shiftX -= maxX + shiftX - (pcb.widthMm - margin);
+        if (minY < margin) shiftY += margin - minY;
+        if (maxY + shiftY > pcb.heightMm - margin) shiftY -= maxY + shiftY - (pcb.heightMm - margin);
+
+        const nextX = snapMm(fp.xMm + shiftX, 0.5);
+        const nextY = snapMm(fp.yMm + shiftY, 0.5);
+        onChangePcb({
+          ...pcb,
+          footprints: pcb.footprints.map((f) =>
+            f.componentId === fp.componentId ? { ...f, xMm: nextX, yMm: nextY } : f
+          ),
+        });
+        setDrcFocus({ xMm: nextX, yMm: nextY });
+        return;
+      }
+
+      if (fix.kind === 'flip_trace_layer' && fix.traceId) {
+        onChangePcb({
+          ...pcb,
+          traces: pcb.traces.map((tr) =>
+            tr.id === fix.traceId ? { ...tr, layer: tr.layer === 'F.Cu' ? 'B.Cu' : 'F.Cu' } : tr
+          ),
+        });
+        setDrcFocus(null);
+        return;
+      }
+
+      if (fix.kind === 'widen_trace' && fix.traceId) {
+        const targetW = fix.targetWidthMm ?? 0.75;
+        onChangePcb({
+          ...pcb,
+          traces: pcb.traces.map((tr) =>
+            tr.id === fix.traceId ? { ...tr, widthMm: Math.max(tr.widthMm, targetW) } : tr
+          ),
+        });
+        setDrcFocus(null);
+      }
+    },
+    [pcb, project, compMap, onChangePcb]
+  );
 
   const handleRotateSelectedFootprint = useCallback(() => {
     if (!selectedId) return;
@@ -731,15 +841,25 @@ export const PcbView: React.FC<PcbViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setFabModalOpen(true)}
+            title="Export RS-274X Gerber files, Excellon drill files, and printable Drill Chart"
+            className="min-h-[34px] sm:min-h-[30px] px-2.5 py-1 studio-ui-radius-sm bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <FileArchive className="w-3.5 h-3.5" />
+            <span>Gerber &amp; Drill</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowInspector((s) => !s)}
-            className={`min-h-[34px] sm:min-h-[30px] px-2 py-1 studio-ui-radius-sm border text-xs flex items-center gap-1 whitespace-nowrap ${
+            className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 studio-ui-radius-sm border text-xs font-medium flex items-center gap-1 whitespace-nowrap ${
               showInspector
-                ? 'studio-accent-btn border-transparent'
+                ? 'studio-accent-btn border-transparent font-semibold'
                 : 'studio-elevated border-[var(--border-subtle)]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Board</span>
+            <span className="hidden sm:inline">Inspector</span>
           </button>
         </div>
       </div>
@@ -837,6 +957,97 @@ export const PcbView: React.FC<PcbViewProps> = ({
                       >
                         <circle cx="1" cy="1" r="0.85" fill={gridLineHex} fillOpacity={0.55} />
                       </pattern>
+                      {(pcb.copperPours ?? [])
+                        .filter((p) => p.enabled)
+                        .map((pour) => {
+                          const inset = Math.max(0.5, Math.min(1.5, (pour.clearanceMm ?? 2) * 0.45)) * PX_PER_MM;
+                          const isoClr = 0.42;
+                          const thermalMoat = 0.36;
+                          const spokeW = 0.44 * PX_PER_MM;
+                          return (
+                            <mask key={`pmask-${pour.id}`} id={`pcb-pour-mask-${pour.id}`}>
+                              <rect
+                                x={-30}
+                                y={-30}
+                                width={pcb.widthMm * PX_PER_MM + 60}
+                                height={pcb.heightMm * PX_PER_MM + 60}
+                                fill="black"
+                              />
+                              <rect
+                                x={inset}
+                                y={inset}
+                                width={Math.max(4, pcb.widthMm * PX_PER_MM - inset * 2)}
+                                height={Math.max(4, pcb.heightMm * PX_PER_MM - inset * 2)}
+                                rx={5}
+                                fill="white"
+                              />
+                              {/* Opposing-net trace clearance channels */}
+                              {pcb.traces
+                                .filter((t) => t.layer === pour.layer && t.points.length >= 2)
+                                .filter((t) => !matchesPourNet(netInfo.netNames.get(t.netId), pour.netName))
+                                .map((tr) => (
+                                  <polyline
+                                    key={`pc-tr-${tr.id}`}
+                                    points={tr.points.map((p) => `${p.xMm * PX_PER_MM},${p.yMm * PX_PER_MM}`).join(' ')}
+                                    fill="none"
+                                    stroke="black"
+                                    strokeWidth={(tr.widthMm + isoClr * 2) * PX_PER_MM}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                ))}
+                              {/* Pad antipads & 4-spoke thermal relief moats */}
+                              {pads.map((p) => {
+                                const isSame = matchesPourNet(p.netName, pour.netName);
+                                const gap = isSame ? thermalMoat : isoClr;
+                                const px = p.xMm * PX_PER_MM;
+                                const py = p.yMm * PX_PER_MM;
+                                const pw = (p.padW + gap * 2) * PX_PER_MM;
+                                const ph = (p.padH + gap * 2) * PX_PER_MM;
+                                const pr = (Math.max(p.padW, p.padH) / 2 + gap) * PX_PER_MM;
+                                const armX = (p.padW / 2 + gap + 0.35) * PX_PER_MM;
+                                const armY = (p.padH / 2 + gap + 0.35) * PX_PER_MM;
+                                return (
+                                  <g key={`pc-p-${p.componentId}_${p.pinIdx}`}>
+                                    {p.shape === 'rect' ? (
+                                      <rect x={px - pw / 2} y={py - ph / 2} width={pw} height={ph} rx={2} fill="black" />
+                                    ) : (
+                                      <circle cx={px} cy={py} r={pr} fill="black" />
+                                    )}
+                                    {isSame && (
+                                      <>
+                                        <line x1={px - armX} y1={py} x2={px + armX} y2={py} stroke="white" strokeWidth={spokeW} />
+                                        <line x1={px} y1={py - armY} x2={px} y2={py + armY} stroke="white" strokeWidth={spokeW} />
+                                      </>
+                                    )}
+                                  </g>
+                                );
+                              })}
+                              {/* Opposing-net via antipads */}
+                              {pcb.vias
+                                .filter((v) => !matchesPourNet(netInfo.netNames.get(v.netId), pour.netName))
+                                .map((v) => (
+                                  <circle
+                                    key={`pc-v-${v.id}`}
+                                    cx={v.xMm * PX_PER_MM}
+                                    cy={v.yMm * PX_PER_MM}
+                                    r={(v.outerDiamMm / 2 + isoClr) * PX_PER_MM}
+                                    fill="black"
+                                  />
+                                ))}
+                              {/* NPTH mounting hole keepouts */}
+                              {pcb.mountHoles.map((mh) => (
+                                <circle
+                                  key={`pc-mh-${mh.id}`}
+                                  cx={mh.xMm * PX_PER_MM}
+                                  cy={mh.yMm * PX_PER_MM}
+                                  r={(mh.drillMm / 2 + Math.max(isoClr, 0.55)) * PX_PER_MM}
+                                  fill="black"
+                                />
+                              ))}
+                            </mask>
+                          );
+                        })}
                     </defs>
 
                     {/* PCB Substrate / Solder Mask Surface */}
@@ -882,25 +1093,35 @@ export const PcbView: React.FC<PcbViewProps> = ({
                       {pcb.heightMm} mm
                     </text>
 
-                    {/* Copper Ground Pour Zones */}
+                    {/* Copper Ground Pour Zones (real cutouts & 4-spoke thermal reliefs) */}
                     {(pcb.copperPours ?? []).map((pour) => {
                       if (!pour.enabled) return null;
                       const show = (pour.layer === 'F.Cu' && showLayers.topCu) || (pour.layer === 'B.Cu' && showLayers.botCu);
                       if (!show) return null;
-                      const clr = Math.max(0.5, pour.clearanceMm ?? 2);
+                      const inset = Math.max(0.5, Math.min(1.5, (pour.clearanceMm ?? 2) * 0.45)) * PX_PER_MM;
                       return (
-                        <rect
-                          key={pour.id}
-                          x={clr * PX_PER_MM}
-                          y={clr * PX_PER_MM}
-                          width={Math.max(4, (pcb.widthMm - clr * 2) * PX_PER_MM)}
-                          height={Math.max(4, (pcb.heightMm - clr * 2) * PX_PER_MM)}
-                          rx={6}
-                          fill={pour.layer === 'F.Cu' ? 'rgba(239,68,68,0.18)' : 'rgba(56,189,248,0.18)'}
-                          stroke={pour.layer === 'F.Cu' ? '#EF4444' : '#38BDF8'}
-                          strokeWidth={1.2}
-                          strokeDasharray="6 3"
-                        />
+                        <g key={pour.id} pointerEvents="none">
+                          <rect
+                            x={0}
+                            y={0}
+                            width={pcb.widthMm * PX_PER_MM}
+                            height={pcb.heightMm * PX_PER_MM}
+                            fill={pour.layer === 'F.Cu' ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.28)'}
+                            mask={`url(#pcb-pour-mask-${pour.id})`}
+                          />
+                          <rect
+                            x={inset}
+                            y={inset}
+                            width={Math.max(4, pcb.widthMm * PX_PER_MM - inset * 2)}
+                            height={Math.max(4, pcb.heightMm * PX_PER_MM - inset * 2)}
+                            rx={5}
+                            fill="none"
+                            stroke={pour.layer === 'F.Cu' ? '#EF4444' : '#38BDF8'}
+                            strokeWidth={0.9}
+                            strokeDasharray="6 3"
+                            opacity={0.7}
+                          />
+                        </g>
                       );
                     })}
 
@@ -1374,28 +1595,52 @@ export const PcbView: React.FC<PcbViewProps> = ({
                   <span>All nets routed cleanly. Ready for fabrication.</span>
                 </div>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
                   {drcIssues.map((iss) => (
-                    <button
+                    <div
                       key={iss.id}
-                      type="button"
-                      onClick={() => {
-                        if (iss.xMm !== undefined && iss.yMm !== undefined) {
-                          setDrcFocus({ xMm: iss.xMm, yMm: iss.yMm });
-                        }
-                      }}
-                      className={`w-full text-left rounded-lg p-2 border text-[11px] ${
+                      className={`w-full rounded-lg p-2 border text-[11px] space-y-1.5 ${
                         iss.severity === 'error'
-                          ? 'bg-red-500/15 border-red-500/40 text-red-600 dark:text-red-200'
-                          : 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-200'
+                          ? 'bg-red-500/12 border-red-500/40 text-red-700 dark:text-red-200'
+                          : 'bg-amber-500/12 border-amber-500/40 text-amber-800 dark:text-amber-200'
                       }`}
                     >
-                      <div className="font-semibold flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>{iss.title}</span>
-                      </div>
-                      <div className="opacity-85 mt-0.5">{iss.detail}</div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (iss.xMm !== undefined && iss.yMm !== undefined) {
+                            setDrcFocus({ xMm: iss.xMm, yMm: iss.yMm });
+                            if (subView === '3d') setSubView('2d');
+                          }
+                        }}
+                        className="w-full text-left"
+                      >
+                        <div className="font-semibold flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>{iss.title}</span>
+                        </div>
+                        <div className="opacity-85 mt-0.5">{iss.detail}</div>
+                      </button>
+                      {iss.hint && (
+                        <div className="text-[10.5px] leading-snug opacity-80 border-t border-current/15 pt-1">
+                          {iss.hint}
+                        </div>
+                      )}
+                      {iss.fix && (
+                        <button
+                          type="button"
+                          onClick={() => handleApplyDrcFix(iss)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-semibold transition-opacity hover:opacity-90 ${
+                            iss.severity === 'error'
+                              ? 'bg-red-600 text-white'
+                              : 'bg-amber-600 text-white'
+                          }`}
+                        >
+                          <Wrench className="w-3 h-3" />
+                          <span>{iss.fix.label}</span>
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
@@ -1452,29 +1697,30 @@ export const PcbView: React.FC<PcbViewProps> = ({
               <div className="grid grid-cols-1 gap-1.5 mb-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    const { bytes } = buildGerberZipBytes({ ...project, pcb });
-                    downloadBinaryFile(
-                      `${(pcb.boardTitle || project.name || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-gerbers.zip`,
-                      bytes,
-                      'application/zip'
-                    );
-                  }}
-                  className="py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-600 dark:text-emerald-200 font-semibold flex items-center justify-center gap-1.5 text-[11px]"
+                  onClick={() => setFabModalOpen(true)}
+                  className="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-1.5 text-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" /> Gerber + Drill Production ZIP
+                  <FileSpreadsheet className="w-3.5 h-3.5" /> Gerber &amp; Drill Chart…
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    const pdfBytes = buildTonerTransferEtchPdf({ ...project, pcb }, true);
-                    downloadBinaryFile(
-                      `${(pcb.boardTitle || project.name || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-1to1-etch.pdf`,
-                      pdfBytes,
-                      'application/pdf'
-                    );
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const { bytes } = buildGerberZipBytes({ ...project, pcb }, { drcIssues });
+                    downloadBinaryFile(`${slug}-gerbers.zip`, bytes, 'application/zip');
                   }}
-                  className="py-1.5 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-600 dark:text-amber-200 font-medium flex items-center justify-center gap-1.5 text-[11px]"
+                  className="py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-600 dark:text-emerald-200 font-semibold flex items-center justify-center gap-1.5 text-[11px] whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" /> Quick Gerber + Drill ZIP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const pdfBytes = buildTonerTransferEtchPdf({ ...project, pcb }, true);
+                    downloadBinaryFile(`${slug}-1to1-etch.pdf`, pdfBytes, 'application/pdf');
+                  }}
+                  className="py-1.5 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-600 dark:text-amber-200 font-medium flex items-center justify-center gap-1.5 text-[11px] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" /> 1:1 Toner-Transfer Etch PDF
                 </button>
@@ -1482,58 +1728,91 @@ export const PcbView: React.FC<PcbViewProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() =>
-                    downloadTextFile(
-                      `${(pcb.boardTitle || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.svg`,
-                      generatePcbSvg(pcb, project),
-                      'image/svg+xml'
-                    )
-                  }
-                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px]"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const chart = computeDrillChartData({ ...project, pcb }, pcb);
+                    downloadBinaryFile(`${slug}-drill-chart.pdf`, generateDrillChartPdf(chart), 'application/pdf');
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3 h-3" /> SVG
+                  <Download className="w-3 h-3" /> Drill PDF
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    downloadTextFile(
-                      `${(pcb.boardTitle || 'board').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-drill.drl`,
-                      generateExcellonDrill(pcb, project)
-                    )
-                  }
-                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px]"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const chart = computeDrillChartData({ ...project, pcb }, pcb);
+                    downloadTextFile(`${slug}-drill-chart.svg`, generateDrillChartSvg(chart), 'image/svg+xml');
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3" /> Drill SVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const chart = computeDrillChartData({ ...project, pcb }, pcb);
+                    downloadTextFile(`${slug}-drill-chart.csv`, generateDrillChartCsv(chart), 'text/csv;charset=utf-8');
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3" /> Drill CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    const chart = computeDrillChartData({ ...project, pcb }, pcb);
+                    downloadTextFile(`${slug}-ALL.drl`, generateExcellonDrillFile(chart, 'ALL'));
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
                 >
                   <Download className="w-3 h-3" /> Drill .drl
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    downloadTextFile(
-                      'board-F_Cu.gbr',
-                      generateGerberLayer(pcb, project, 'F.Cu')
-                    )
-                  }
-                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] text-rose-500 flex items-center justify-center gap-1 text-[11px]"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    downloadTextFile(`${slug}-F_Cu.gtl`, generateManufacturingGerber(project, pcb, 'F.Cu'));
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] text-rose-500 flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3 h-3" /> F.Cu .gbr
+                  <Download className="w-3 h-3" /> F.Cu .gtl
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    downloadTextFile(
-                      'board-B_Cu.gbr',
-                      generateGerberLayer(pcb, project, 'B.Cu')
-                    )
-                  }
-                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] text-sky-500 flex items-center justify-center gap-1 text-[11px]"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    downloadTextFile(`${slug}-B_Cu.gbl`, generateManufacturingGerber(project, pcb, 'B.Cu'));
+                  }}
+                  className="py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] text-sky-500 flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3 h-3" /> B.Cu .gbr
+                  <Download className="w-3 h-3" /> B.Cu .gbl
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const slug = slugifyPcbName(pcb.boardTitle || project.name || 'board');
+                    downloadTextFile(`${slug}.svg`, generatePcbSvg(pcb, project), 'image/svg+xml');
+                  }}
+                  className="col-span-2 py-1.5 px-2 rounded-lg studio-elevated hover:opacity-90 border border-[var(--border-subtle)] flex items-center justify-center gap-1 text-[11px] whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3" /> Board Layout SVG
                 </button>
               </div>
             </div>
           </aside>
         )}
       </div>
+
+      <PcbManufacturingModal
+        open={fabModalOpen}
+        onClose={() => setFabModalOpen(false)}
+        project={project}
+        pcb={pcb}
+        drcIssues={drcIssues}
+      />
     </div>
   );
 };

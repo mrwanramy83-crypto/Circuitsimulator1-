@@ -583,22 +583,69 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   const [dragWirePoint, setDragWirePoint] = useState<{ x: number; y: number } | null>(null);
   const [draggingComp, setDraggingComp] = useState<{ id: string; anchorHole: string } | null>(null);
   const [heldButtonId, setHeldButtonId] = useState<string | null>(null);
+  const [activeTouchPointer, setActiveTouchPointer] = useState(false);
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
+  const vpRef = useRef<ViewportTransform>(vp);
+  vpRef.current = vp;
+  const vpRafRef = useRef<number>(0);
+  const pendingVpRef = useRef<ViewportTransform | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const panDragRef = useRef<{
     pointerId: number;
+    pointerType: string;
     startX: number;
     startY: number;
     startTx: number;
     startTy: number;
     moved: boolean;
-    mode: 'pan' | 'wire' | 'comp';
+    mode: 'pan' | 'wire' | 'comp' | 'place';
     compId?: string;
     wireStart?: string;
     dragOffsetX?: number;
     dragOffsetY?: number;
   } | null>(null);
+
+  const scheduleVp = useCallback((next: ViewportTransform) => {
+    pendingVpRef.current = next;
+    vpRef.current = next;
+    if (vpRafRef.current) return;
+    vpRafRef.current = requestAnimationFrame(() => {
+      vpRafRef.current = 0;
+      if (pendingVpRef.current) {
+        setVp(pendingVpRef.current);
+        pendingVpRef.current = null;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const clearPointers = () => {
+      pointersRef.current.clear();
+      pinchStateRef.current = null;
+      panDragRef.current = null;
+      setDraggingComp(null);
+      setDragWirePoint(null);
+      setActiveTouchPointer(false);
+    };
+    window.addEventListener('blur', clearPointers);
+    document.addEventListener('visibilitychange', clearPointers);
+    return () => {
+      window.removeEventListener('blur', clearPointers);
+      document.removeEventListener('visibilitychange', clearPointers);
+      if (vpRafRef.current) cancelAnimationFrame(vpRafRef.current);
+    };
+  }, []);
+
+  /** Scale SVG snap radius with zoom on touch/pen so thumbs always get a comfortable target. */
+  const getHoleHitRadius = useCallback((pointerType?: string | null, extraPx = 0) => {
+    if (isTouchOrPenPointer(pointerType)) {
+      const targetCssPx = 28 + extraPx;
+      return Math.max(22, Math.min(46, targetCssPx / Math.max(0.3, vpRef.current.scale)));
+    }
+    return 18 + extraPx * 0.35;
+  }, []);
 
   const fitToScreen = useCallback(() => {
     const el = containerRef.current;
@@ -703,6 +750,9 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    const isTouch = isTouchOrPenPointer(e.pointerType);
+    if (isTouch) setActiveTouchPointer(true);
+
     const el = containerRef.current;
     if (el) {
       try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -712,6 +762,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     if (pointersRef.current.size === 2) {
       pinchStateRef.current = getPinchMetrics(pointersRef.current);
       panDragRef.current = null;
+      lastTapRef.current = null;
       setDraggingComp(null);
       setDragWirePoint(null);
       if (heldButtonId) {
@@ -723,9 +774,31 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     if (pointersRef.current.size > 2) return;
 
     const svgPt = clientToSvg(e.clientX, e.clientY);
-    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 18, components, holeOpts) : null;
+    const hitR = getHoleHitRadius(e.pointerType);
+    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, hitR, components, holeOpts) : null;
 
     if (toolMode === 'place' && pendingPlaceType && svgPt) {
+      if (nearest) {
+        setHoverHole(nearest);
+        if (isTouch) circuitHaptics.vibrateHoleSnap(nearest);
+      }
+      setHoverSvgPt(svgPt);
+
+      // On touch/pen, slide-to-aim and commit on release so pinch/scroll gestures never drop unwanted parts.
+      if (isTouch) {
+        panDragRef.current = {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          startX: e.clientX,
+          startY: e.clientY,
+          startTx: vpRef.current.tx,
+          startTy: vpRef.current.ty,
+          moved: false,
+          mode: 'place',
+        };
+        return;
+      }
+
       const cat = COMPONENT_CATALOG[pendingPlaceType];
       if (cat.placement === 'workspace') {
         const anchor = makeWorkspaceAnchor(svgPt.x - (cat.widthPx ?? 140) / 2, svgPt.y - (cat.heightPx ?? 90) / 2, snapPrecision);
@@ -764,7 +837,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
         return;
       }
       if (nearest) {
-        onSolderHole?.(nearest, solderTempC);
+        onSolderHole?.(nearest, solderSubMode === 'hot_air' ? Math.max(330, solderTempC) : solderTempC);
       }
       return;
     }
@@ -794,7 +867,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
     if (toolMode === 'probe') {
       if (nearest) onProbeHole(nearest);
-      panDragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startTx: vp.tx, startTy: vp.ty, moved: false, mode: 'pan' };
+      panDragRef.current = { pointerId: e.pointerId, pointerType: e.pointerType, startX: e.clientX, startY: e.clientY, startTx: vpRef.current.tx, startTy: vpRef.current.ty, moved: false, mode: 'pan' };
       return;
     }
 
@@ -805,7 +878,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
           setWireStartHole(nearest);
           circuitHaptics.vibrateWireStart();
           setDragWirePoint(svgPt);
-          panDragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startTx: vp.tx, startTy: vp.ty, moved: false, mode: 'wire', wireStart: nearest };
+          panDragRef.current = { pointerId: e.pointerId, pointerType: e.pointerType, startX: e.clientX, startY: e.clientY, startTx: vpRef.current.tx, startTy: vpRef.current.ty, moved: false, mode: 'wire', wireStart: nearest };
         } else if (nearest !== wireStartHole) {
           completeWire(wireStartHole, nearest);
           setWireStartHole(null);
@@ -818,11 +891,14 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       }
     }
 
-    panDragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startTx: vp.tx, startTy: vp.ty, moved: false, mode: 'pan' };
+    panDragRef.current = { pointerId: e.pointerId, pointerType: e.pointerType, startX: e.clientX, startY: e.clientY, startTx: vpRef.current.tx, startTy: vpRef.current.ty, moved: false, mode: 'pan' };
   };
 
   const handleComponentPointerDown = (e: React.PointerEvent, comp: BreadboardComponent) => {
     e.stopPropagation();
+    const isTouch = isTouchOrPenPointer(e.pointerType);
+    if (isTouch) setActiveTouchPointer(true);
+
     const el = containerRef.current;
     if (el) {
       try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -832,6 +908,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     if (pointersRef.current.size >= 2) {
       pinchStateRef.current = getPinchMetrics(pointersRef.current);
       panDragRef.current = null;
+      lastTapRef.current = null;
       setDraggingComp(null);
       return;
     }
@@ -842,21 +919,50 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     }
 
     const svgPt = clientToSvg(e.clientX, e.clientY);
-    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 18, components, holeOpts) : null;
+    const hitR = getHoleHitRadius(e.pointerType);
+    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, hitR, components, holeOpts) : null;
 
-    if (toolMode === 'solder' && nearest) {
-      if (solderSubMode === 'desolder') {
-        const mj = solderJoints.find((j) => j.holeId === nearest);
-        const mb = solderBridges.find((b) => b.fromHole === nearest || b.toHole === nearest);
-        if (mj) onDesolderJoint?.(mj.id);
-        if (mb) onDesolderBridge?.(mb.id);
-      } else if (solderSubMode === 'bridge') {
-        if (!solderStartHole) setSolderStartHole(nearest);
-        else if (nearest !== solderStartHole) {
-          onSolderBridge?.(solderStartHole, nearest, solderTempC);
-          setSolderStartHole(null);
+    if (toolMode === 'place' && pendingPlaceType && svgPt) {
+      if (isTouch) {
+        setHoverSvgPt(svgPt);
+        if (nearest) {
+          setHoverHole(nearest);
+          circuitHaptics.vibrateHoleSnap(nearest);
         }
-      } else {
+        panDragRef.current = {
+          pointerId: e.pointerId,
+          pointerType: e.pointerType,
+          startX: e.clientX,
+          startY: e.clientY,
+          startTx: vpRef.current.tx,
+          startTy: vpRef.current.ty,
+          moved: false,
+          mode: 'place',
+        };
+      }
+      return;
+    }
+
+    if (toolMode === 'solder' && (nearest || solderSubMode === 'hot_air')) {
+      if (solderSubMode === 'desolder') {
+        if (nearest) {
+          const mj = solderJoints.find((j) => j.holeId === nearest);
+          const mb = solderBridges.find((b) => b.fromHole === nearest || b.toHole === nearest);
+          if (mj) onDesolderJoint?.(mj.id);
+          if (mb) onDesolderBridge?.(mb.id);
+        }
+      } else if (solderSubMode === 'hot_air') {
+        const effTemp = Math.max(330, solderTempC);
+        comp.pinHoles.forEach((ph) => onSolderHole?.(ph, effTemp));
+      } else if (solderSubMode === 'bridge') {
+        if (nearest) {
+          if (!solderStartHole) setSolderStartHole(nearest);
+          else if (nearest !== solderStartHole) {
+            onSolderBridge?.(solderStartHole, nearest, solderTempC);
+            setSolderStartHole(null);
+          }
+        }
+      } else if (nearest) {
         onSolderHole?.(nearest, solderTempC);
       }
       return;
@@ -889,13 +995,17 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
     if (toolMode === 'wire' || toolMode === 'bus') {
       if (nearest) {
+        setHoverHole(nearest);
         if (!wireStartHole) {
           setWireStartHole(nearest);
           circuitHaptics.vibrateWireStart();
           setDragWirePoint(svgPt);
-          panDragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, startTx: vp.tx, startTy: vp.ty, moved: false, mode: 'wire', wireStart: nearest };
+          panDragRef.current = { pointerId: e.pointerId, pointerType: e.pointerType, startX: e.clientX, startY: e.clientY, startTx: vpRef.current.tx, startTy: vpRef.current.ty, moved: false, mode: 'wire', wireStart: nearest };
         } else if (nearest !== wireStartHole) {
           completeWire(wireStartHole, nearest);
+          setWireStartHole(null);
+          setDragWirePoint(null);
+        } else {
           setWireStartHole(null);
           setDragWirePoint(null);
         }
@@ -912,10 +1022,11 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     const ws = parseWorkspaceAnchor(comp.anchorHole);
     panDragRef.current = {
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       startX: e.clientX,
       startY: e.clientY,
-      startTx: vp.tx,
-      startTy: vp.ty,
+      startTx: vpRef.current.tx,
+      startTy: vpRef.current.ty,
       moved: false,
       mode: 'comp',
       compId: comp.id,
@@ -925,6 +1036,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    const isTouch = isTouchOrPenPointer(e.pointerType);
     if (pointersRef.current.has(e.pointerId)) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
@@ -935,15 +1047,14 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       const rect = containerRef.current.getBoundingClientRect();
       const midRelX = next.midX - rect.left;
       const midRelY = next.midY - rect.top;
-      const ratio = prev.dist > 10 ? next.dist / prev.dist : 1;
-      setVp((v) => {
-        const newScale = Math.max(0.35, Math.min(3.5, v.scale * ratio));
-        const actualRatio = newScale / v.scale;
-        return {
-          scale: newScale,
-          tx: midRelX - (midRelX - v.tx) * actualRatio + (next.midX - prev.midX),
-          ty: midRelY - (midRelY - v.ty) * actualRatio + (next.midY - prev.midY),
-        };
+      const ratio = prev.dist > 8 ? next.dist / prev.dist : 1;
+      const v = vpRef.current;
+      const newScale = Math.max(0.35, Math.min(3.5, v.scale * ratio));
+      const actualRatio = newScale / v.scale;
+      scheduleVp({
+        scale: newScale,
+        tx: midRelX - (midRelX - v.tx) * actualRatio + (next.midX - prev.midX),
+        ty: midRelY - (midRelY - v.ty) * actualRatio + (next.midY - prev.midY),
       });
       pinchStateRef.current = next;
       return;
@@ -951,29 +1062,46 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
     const svgPt = clientToSvg(e.clientX, e.clientY);
     if (svgPt) setHoverSvgPt(svgPt);
-    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 18, components, holeOpts) : null;
+    const hitR = getHoleHitRadius(e.pointerType, isTouch ? 4 : 0);
+    const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, hitR, components, holeOpts) : null;
     if (nearest !== hoverHole) {
       setHoverHole(nearest);
-      if (nearest && toolMode === 'place' && isTouchOrPenPointer(e.pointerType)) {
+      if (nearest && (toolMode === 'place' || toolMode === 'wire' || toolMode === 'bus') && isTouch) {
         circuitHaptics.vibrateHoleSnap(nearest);
       }
     }
 
     const drag = panDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag || drag.pointerId !== e.pointerId) {
+      // Allow tap-then-move wire preview on touch after choosing start hole
+      if (wireStartHole && svgPt && !isTouch) {
+        setDragWirePoint(svgPt);
+      }
+      return;
+    }
 
-    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 6) {
+    const moveThreshold = isTouch ? 10 : 6;
+    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > moveThreshold) {
       drag.moved = true;
+    }
+
+    if (drag.mode === 'place') {
+      // Live preview automatically follows hoverHole/hoverSvgPt while sliding finger.
+      return;
     }
 
     if (drag.mode === 'pan') {
       if (toolMode === 'probe' && nearest) onProbeHole(nearest);
       else {
-        setVp((v) => ({ ...v, tx: drag.startTx + (e.clientX - drag.startX), ty: drag.startTy + (e.clientY - drag.startY) }));
+        scheduleVp({
+          scale: vpRef.current.scale,
+          tx: drag.startTx + (e.clientX - drag.startX),
+          ty: drag.startTy + (e.clientY - drag.startY),
+        });
       }
     } else if (drag.mode === 'wire' && svgPt) {
       setDragWirePoint(svgPt);
-      if (nearest && isTouchOrPenPointer(e.pointerType)) {
+      if (nearest && isTouch) {
         circuitHaptics.vibrateHoleSnap(nearest);
       }
     } else if (drag.mode === 'comp' && drag.compId && drag.moved && svgPt) {
@@ -990,7 +1118,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
         } else if (nearest) {
           const snapped = normalizeAnchorForPlacement(comp.type, nearest, comp.props, protoConfig, boardStyle);
           setDraggingComp({ id: comp.id, anchorHole: snapped });
-          if (isTouchOrPenPointer(e.pointerType)) {
+          if (isTouch) {
             circuitHaptics.vibrateHoleSnap(snapped);
           }
         }
@@ -999,8 +1127,14 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   };
 
   const handlePointerUpOrCancel = (e: React.PointerEvent) => {
+    const isCancel = e.type === 'pointercancel';
+    const isTouch = isTouchOrPenPointer(e.pointerType);
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchStateRef.current = null;
+    if (pointersRef.current.size === 0 && isTouch) {
+      // Keep subtle reticle briefly hidden after lift
+      setActiveTouchPointer(false);
+    }
     if (heldButtonId) {
       onToggleComponentInteraction(heldButtonId, false);
       setHeldButtonId(null);
@@ -1010,9 +1144,36 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     if (!drag || drag.pointerId !== e.pointerId) return;
     panDragRef.current = null;
 
+    if (isCancel) {
+      setDraggingComp(null);
+      if (drag.mode === 'wire' && drag.moved) {
+        setWireStartHole(null);
+        setDragWirePoint(null);
+      }
+      return;
+    }
+
+    if (drag.mode === 'place' && pendingPlaceType) {
+      const svgPt = clientToSvg(e.clientX, e.clientY);
+      const hitR = getHoleHitRadius(e.pointerType, 6);
+      const targetHole = svgPt
+        ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, hitR, components, holeOpts)
+        : hoverHole;
+      const cat = COMPONENT_CATALOG[pendingPlaceType];
+      if (cat.placement === 'workspace' && svgPt) {
+        const anchor = makeWorkspaceAnchor(svgPt.x - (cat.widthPx ?? 140) / 2, svgPt.y - (cat.heightPx ?? 90) / 2, snapPrecision);
+        onPlaceComponent(pendingPlaceType, anchor);
+      } else if (targetHole) {
+        const anchor = normalizeAnchorForPlacement(pendingPlaceType, targetHole, {}, protoConfig, boardStyle);
+        onPlaceComponent(pendingPlaceType, anchor);
+      }
+      return;
+    }
+
     if (drag.mode === 'wire' && drag.moved && drag.wireStart) {
       const svgPt = clientToSvg(e.clientX, e.clientY);
-      const endHole = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 20, components, holeOpts) : null;
+      const endHitR = getHoleHitRadius(e.pointerType, 8);
+      const endHole = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, endHitR, components, holeOpts) : null;
       if (endHole && endHole !== drag.wireStart) completeWire(drag.wireStart, endHole);
       setWireStartHole(null);
       setDragWirePoint(null);
@@ -1038,8 +1199,36 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       setDraggingComp(null);
     } else if (drag.mode === 'pan' && !drag.moved && toolMode === 'select') {
       const svgPt = clientToSvg(e.clientX, e.clientY);
-      const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 14, components, holeOpts) : null;
-      if (!nearest) onSelect(null);
+      const hitR = getHoleHitRadius(e.pointerType, -4);
+      const nearest = svgPt ? findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, hitR, components, holeOpts) : null;
+      if (!nearest) {
+        onSelect(null);
+        // Double-tap on empty space toggles comfortable zoom / fit on touch devices
+        if (isTouch && containerRef.current) {
+          const now = Date.now();
+          const prevTap = lastTapRef.current;
+          if (prevTap && now - prevTap.time < 300 && Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) < 36) {
+            lastTapRef.current = null;
+            const cur = vpRef.current;
+            if (cur.scale > 1.35) {
+              fitToScreen();
+            } else {
+              const rect = containerRef.current.getBoundingClientRect();
+              const cx = e.clientX - rect.left;
+              const cy = e.clientY - rect.top;
+              const nextScale = Math.min(2.4, Math.max(1.65, cur.scale * 1.9));
+              const ratio = nextScale / cur.scale;
+              scheduleVp({
+                scale: nextScale,
+                tx: cx - (cx - cur.tx) * ratio,
+                ty: cy - (cy - cur.ty) * ratio,
+              });
+            }
+          } else {
+            lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+          }
+        }
+      }
     }
   };
 
@@ -1068,6 +1257,110 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     }
     return null;
   }, [toolMode, pendingPlaceType, hoverHole, hoverSvgPt, draggingComp, components, snapPrecision, protoConfig, boardStyle]);
+
+  // Exact alignment guides, target pin-landing rings, and occupied-hole collision check
+  const placementMeta = useMemo(() => {
+    if (!ghostPreview) return null;
+    const isWs = ghostPreview.anchorHole.startsWith('ws:');
+    const anchorPt = isWs ? null : getHoleCoords(ghostPreview.anchorHole, components, holeOpts);
+    const excludeId = draggingComp?.id ?? null;
+    const occupiedSet = new Set<string>();
+    for (const c of components) {
+      if (c.id === excludeId) continue;
+      for (const ph of c.pinHoles ?? []) {
+        occupiedSet.add(ph);
+      }
+    }
+    const pins = ghostPreview.pinHoles
+      .map((hid) => {
+        const pt = getHoleCoords(hid, components, holeOpts);
+        if (!pt) return null;
+        return {
+          holeId: hid,
+          shortId: hid.replace(/^\d+:/, '').replace(/^B\d+:/, ''),
+          pt,
+          occupied: occupiedSet.has(hid),
+        };
+      })
+      .filter((item): item is { holeId: string; shortId: string; pt: { x: number; y: number }; occupied: boolean } => Boolean(item));
+    const hasConflict = pins.some((p) => p.occupied);
+    const anchorShort = isWs ? 'Bench' : ghostPreview.anchorHole.replace(/^\d+:/, '').replace(/^B\d+:/, '');
+    const pinsSummary =
+      pins.length <= 4
+        ? pins.map((p) => p.shortId).join(' · ')
+        : `${pins[0]?.shortId ?? ''}..${pins[pins.length - 1]?.shortId ?? ''} (${pins.length}p)`;
+    return { isWs, anchorPt, anchorShort, pins, hasConflict, pinsSummary };
+  }, [ghostPreview, components, holeOpts, draggingComp?.id]);
+
+  // Direct Drag & Drop from ComponentDrawer onto 2D BreadboardCanvas
+  const handleDropFromDrawer = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const compType = e.dataTransfer.getData('application/protolab-component') as ComponentType;
+      if (!compType || !COMPONENT_CATALOG[compType]) return;
+      const svgPt = clientToSvg(e.clientX, e.clientY);
+      if (!svgPt) return;
+      const cat = COMPONENT_CATALOG[compType];
+      if (cat.placement === 'workspace') {
+        const anchor = makeWorkspaceAnchor(
+          svgPt.x - (cat.widthPx ?? 140) / 2,
+          svgPt.y - (cat.heightPx ?? 90) / 2,
+          snapPrecision
+        );
+        onPlaceComponent(compType, anchor);
+      } else {
+        const hole = findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 30, components, holeOpts);
+        if (hole) {
+          const anchor = normalizeAnchorForPlacement(compType, hole, {}, protoConfig, boardStyle);
+          onPlaceComponent(compType, anchor);
+        }
+      }
+    },
+    [clientToSvg, snapPrecision, onPlaceComponent, effectiveBoardCount, components, holeOpts, protoConfig, boardStyle]
+  );
+
+  // Highlight electrically connected holes on the same strip/rail while hovering in wire/place/drag/bus/solder modes
+  const connectedStripHoles = useMemo(() => {
+    const activeHole =
+      wireStartHole && toolMode === 'wire'
+        ? hoverHole ?? wireStartHole
+        : toolMode === 'wire' || toolMode === 'bus' || toolMode === 'place' || toolMode === 'solder' || draggingComp
+        ? hoverHole
+        : null;
+    if (!activeHole) return [];
+    const list = getConnectedBoardHoles(activeHole, protoConfig, trackCuts, boardStyle).slice(0, 64);
+    return list
+      .map((hid) => {
+        const pt = getHoleCoords(hid, components, holeOpts);
+        return pt ? { hid, pt } : null;
+      })
+      .filter((item): item is { hid: string; pt: { x: number; y: number } } => Boolean(item));
+  }, [wireStartHole, hoverHole, toolMode, draggingComp, protoConfig, trackCuts, boardStyle, components, holeOpts]);
+
+  const wireSameNet = useMemo(() => {
+    if (!wireStartHole || !hoverHole || wireStartHole === hoverHole) return false;
+    const startNet = snapshot.holes[wireStartHole]?.netId;
+    const endNet = snapshot.holes[hoverHole]?.netId;
+    if (startNet && endNet && startNet === endNet) return true;
+    const startConnected = getConnectedBoardHoles(wireStartHole, protoConfig, trackCuts, boardStyle);
+    return startConnected.includes(hoverHole);
+  }, [wireStartHole, hoverHole, snapshot.holes, protoConfig, trackCuts, boardStyle]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (wireStartHole) {
+        setWireStartHole(null);
+        setDragWirePoint(null);
+      } else if (solderStartHole) {
+        setSolderStartHole(null);
+      } else if (toolMode === 'place' && pendingPlaceType) {
+        onCancelPlace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [wireStartHole, solderStartHole, toolMode, pendingPlaceType, onCancelPlace]);
 
   const boards = useMemo(() => Array.from({ length: effectiveBoardCount }, (_, i) => i), [effectiveBoardCount]);
 
@@ -1113,7 +1406,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
         }}
       >
         <path d={pathD} fill="none" stroke="#000000" strokeOpacity={view3D ? 0.35 : 0.18} strokeWidth={strokeW + 1.5} strokeLinecap="round" transform="translate(2, 4)" />
-        <path d={pathD} fill="none" stroke="transparent" strokeWidth={18} strokeLinecap="round" />
+        <path d={pathD} fill="none" stroke="transparent" strokeWidth={26} strokeLinecap="round" />
         {(isSelected || isNetActive) && (
           <path d={pathD} fill="none" stroke={isNetActive ? '#06B6D4' : '#F59E0B'} strokeWidth={strokeW + 4.5} strokeOpacity={0.7} strokeLinecap="round" />
         )}
@@ -2131,11 +2424,26 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
     <div
       ref={containerRef}
       className="relative w-full h-full overflow-hidden tech-grid-bg touch-none select-none"
+      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+      onContextMenu={(e) => e.preventDefault()}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
       onPointerCancel={handlePointerUpOrCancel}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('application/protolab-component')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          const svgPt = clientToSvg(e.clientX, e.clientY);
+          if (svgPt) {
+            setHoverSvgPt(svgPt);
+            const nearest = findNearestHole(svgPt.x, svgPt.y, effectiveBoardCount, 30, components, holeOpts);
+            setHoverHole(nearest);
+          }
+        }
+      }}
+      onDrop={handleDropFromDrawer}
     >
       <div
         className="w-full h-full origin-top-left"
@@ -2319,6 +2627,49 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
               );
             })}
 
+            {/* Precision Alignment Crosshairs & Pin Landing Rings */}
+            {placementMeta && !placementMeta.isWs && placementMeta.anchorPt && (
+              <g className="pointer-events-none">
+                <line
+                  x1={0}
+                  y1={placementMeta.anchorPt.y}
+                  x2={totalWidth}
+                  y2={placementMeta.anchorPt.y}
+                  stroke={placementMeta.hasConflict ? '#EF4444' : 'var(--accent-primary)'}
+                  strokeWidth={1.1}
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.55}
+                />
+                <line
+                  x1={placementMeta.anchorPt.x}
+                  y1={0}
+                  x2={placementMeta.anchorPt.x}
+                  y2={totalHeight}
+                  stroke={placementMeta.hasConflict ? '#EF4444' : 'var(--accent-primary)'}
+                  strokeWidth={1.1}
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.55}
+                />
+                {placementMeta.pins.map((pin) => {
+                  const ringColor = pin.occupied ? '#EF4444' : 'var(--accent-primary)';
+                  return (
+                    <g key={`ghost-pin-${pin.holeId}`}>
+                      <circle
+                        cx={pin.pt.x}
+                        cy={pin.pt.y}
+                        r={8.2}
+                        fill={ringColor}
+                        fillOpacity={pin.occupied ? 0.28 : 0.18}
+                        stroke={ringColor}
+                        strokeWidth={1.8}
+                      />
+                      <circle cx={pin.pt.x} cy={pin.pt.y} r={2.2} fill={pin.occupied ? '#FCA5A5' : '#ECFEFF'} />
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
             {/* Ghost Preview */}
             {ghostPreview &&
               renderComponent(
@@ -2326,22 +2677,240 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
                 true
               )}
 
-            {/* Live Wire / Bus / Solder Bridge Preview */}
-            {wireStartPt && dragWirePoint && (
+            {/* Live Snapped Coordinate & Conflict Badge on Desktop (Place or Drag) */}
+            {!activeTouchPointer && placementMeta && !placementMeta.isWs && placementMeta.anchorPt && (() => {
+              const inv = Math.max(0.55, Math.min(1.5, 1 / Math.max(0.4, vp.scale)));
+              const badgeColor = placementMeta.hasConflict ? '#EF4444' : 'var(--accent-primary)';
+              const text = placementMeta.hasConflict
+                ? `⚠ ${placementMeta.anchorShort} · Occupied`
+                : `${placementMeta.anchorShort}${placementMeta.pinsSummary ? ` · ${placementMeta.pinsSummary}` : ''}`;
+              const w = Math.max(92, text.length * 6.2 + 20);
+              return (
+                <g
+                  className="pointer-events-none"
+                  transform={`translate(${placementMeta.anchorPt.x}, ${placementMeta.anchorPt.y - 26 * inv}) scale(${inv * 0.9})`}
+                >
+                  <rect
+                    x={-w / 2}
+                    y={-11}
+                    width={w}
+                    height={21}
+                    rx={6}
+                    fill="#071016"
+                    fillOpacity={0.94}
+                    stroke={badgeColor}
+                    strokeWidth={1.3}
+                  />
+                  <text
+                    y={3}
+                    textAnchor="middle"
+                    fill={placementMeta.hasConflict ? '#FCA5A5' : '#ECFEFF'}
+                    fontSize={9.5}
+                    fontWeight={700}
+                    className="font-mono-tech select-none"
+                  >
+                    {text}
+                  </text>
+                </g>
+              );
+            })()}
+
+            {/* Electrically Connected Strip / Rail Highlight (helps avoid accidental shorts) */}
+            {connectedStripHoles.length > 1 && (
               <g className="pointer-events-none">
-                <line
-                  x1={wireStartPt.x}
-                  y1={wireStartPt.y}
-                  x2={hoverHole ? getHoleCoords(hoverHole, components, holeOpts)?.x ?? dragWirePoint.x : dragWirePoint.x}
-                  y2={hoverHole ? getHoleCoords(hoverHole, components, holeOpts)?.y ?? dragWirePoint.y : dragWirePoint.y}
-                  stroke={activeWireColor}
-                  strokeWidth={toolMode === 'bus' ? 6 : 3.8}
-                  strokeDasharray="6 4"
-                  strokeLinecap="round"
-                />
-                <circle cx={wireStartPt.x} cy={wireStartPt.y} r={5} fill={activeWireColor} />
+                {connectedStripHoles.map(({ hid, pt }) => (
+                  <circle
+                    key={`strip-${hid}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={6.4}
+                    fill={wireStartHole && wireSameNet ? '#F59E0B' : '#10B981'}
+                    fillOpacity={0.14}
+                    stroke={wireStartHole && wireSameNet ? '#F59E0B' : '#34D399'}
+                    strokeWidth={0.9}
+                    strokeOpacity={0.62}
+                  />
+                ))}
               </g>
             )}
+
+            {/* Persistent Wire Start Anchor Ring */}
+            {wireStartPt && (toolMode === 'wire' || toolMode === 'bus') && (
+              <g className="pointer-events-none">
+                <circle
+                  cx={wireStartPt.x}
+                  cy={wireStartPt.y}
+                  r={11.5}
+                  fill={activeWireColor}
+                  fillOpacity={0.2}
+                  stroke={activeWireColor}
+                  strokeWidth={2}
+                  strokeDasharray="3 2"
+                />
+                <circle cx={wireStartPt.x} cy={wireStartPt.y} r={4.2} fill="#FFFFFF" stroke={activeWireColor} strokeWidth={1.8} />
+              </g>
+            )}
+
+            {/* Live Wire / Bus / Solder Bridge Preview (arched to match routed wire) */}
+            {wireStartPt && dragWirePoint && (() => {
+              const targetPt = hoverHole ? getHoleCoords(hoverHole, components, holeOpts) ?? dragWirePoint : dragWirePoint;
+              const wDist = Math.hypot(targetPt.x - wireStartPt.x, targetPt.y - wireStartPt.y);
+              const wArch = Math.min(44, Math.max(12, wDist * 0.17));
+              const wmx = (wireStartPt.x + targetPt.x) / 2;
+              const wmy = (wireStartPt.y + targetPt.y) / 2 - wArch;
+              const liveD = `M ${wireStartPt.x} ${wireStartPt.y} Q ${wmx} ${wmy} ${targetPt.x} ${targetPt.y}`;
+              const previewStroke = wireSameNet ? '#F59E0B' : activeWireColor;
+              const inv = Math.max(0.55, Math.min(1.5, 1 / Math.max(0.4, vp.scale)));
+              const startShort = (wireStartHole ?? '').replace(/^\d+:/, '').replace(/^B\d+:/, '');
+              const endShort = hoverHole ? hoverHole.replace(/^\d+:/, '').replace(/^B\d+:/, '') : '';
+              const badgeTxt = wireSameNet
+                ? `⚠ ${startShort} → ${endShort} · Same node`
+                : endShort
+                ? `${startShort} → ${endShort}`
+                : `From ${startShort}`;
+              const bw = Math.max(76, badgeTxt.length * 6.0 + 18);
+              return (
+                <g className="pointer-events-none">
+                  <path
+                    d={liveD}
+                    fill="none"
+                    stroke="#000000"
+                    strokeOpacity={0.22}
+                    strokeWidth={toolMode === 'bus' ? 8 : 5.5}
+                    strokeLinecap="round"
+                    transform="translate(1, 3)"
+                  />
+                  <path
+                    d={liveD}
+                    fill="none"
+                    stroke={previewStroke}
+                    strokeWidth={toolMode === 'bus' ? 6 : 3.8}
+                    strokeDasharray="6 4"
+                    strokeLinecap="round"
+                  />
+                  <circle cx={wireStartPt.x} cy={wireStartPt.y} r={5.5} fill={activeWireColor} stroke="#0F172A" strokeWidth={1.4} />
+                  {hoverHole && hoverHole !== wireStartHole && (
+                    <g>
+                      <circle cx={targetPt.x} cy={targetPt.y} r={10.5} fill={previewStroke} fillOpacity={0.24} stroke={previewStroke} strokeWidth={2} />
+                      <circle cx={targetPt.x} cy={targetPt.y} r={4} fill="#FFFFFF" stroke={previewStroke} strokeWidth={1.8} />
+                    </g>
+                  )}
+                  {!activeTouchPointer && hoverHole && hoverHole !== wireStartHole && (
+                    <g transform={`translate(${targetPt.x}, ${targetPt.y - 24 * inv}) scale(${inv * 0.9})`}>
+                      <rect
+                        x={-bw / 2}
+                        y={-11}
+                        width={bw}
+                        height={20}
+                        rx={6}
+                        fill="#071016"
+                        fillOpacity={0.94}
+                        stroke={previewStroke}
+                        strokeWidth={1.25}
+                      />
+                      <text
+                        y={2.5}
+                        textAnchor="middle"
+                        fill={wireSameNet ? '#FCD34D' : '#ECFEFF'}
+                        fontSize={9.2}
+                        fontWeight={700}
+                        className="font-mono-tech select-none"
+                      >
+                        {badgeTxt}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })()}
+
+            {/* Floating Magnified Touch Loupe (prevents thumb occlusion on mobile) */}
+            {activeTouchPointer && hoverHole && (toolMode === 'place' || toolMode === 'wire' || toolMode === 'bus' || toolMode === 'solder' || draggingComp) && (() => {
+              const hp = getHoleCoords(hoverHole, components, holeOpts);
+              if (!hp) return null;
+              const inv = Math.max(0.55, Math.min(1.65, 1 / Math.max(0.35, vp.scale)));
+              const labelText = hoverHole.replace(/^B\d+:/, '');
+              const st = snapshot.holes[hoverHole];
+              const voltText = st && st.voltage !== null ? `${st.voltage.toFixed(1)}V` : 'FLT';
+              const loupeR = 28 * inv * 0.85;
+              const loupeCy = hp.y - 54 * inv * 0.9;
+              const clipId = 'touch-loupe-clip';
+              const nearbyHoles = Object.keys(snapshot.holes)
+                .map((id) => ({ id, p: getHoleCoords(id, components, holeOpts) }))
+                .filter((item): item is { id: string; p: { x: number; y: number } } => {
+                  if (!item.p) return false;
+                  return Math.hypot(item.p.x - hp.x, item.p.y - hp.y) <= 28;
+                });
+              return (
+                <g className="pointer-events-none">
+                  <defs>
+                    <clipPath id={clipId}>
+                      <circle cx={hp.x} cy={loupeCy} r={loupeR} />
+                    </clipPath>
+                  </defs>
+                  {/* Target crosshair under finger */}
+                  <circle cx={hp.x} cy={hp.y} r={11 * inv * 0.72} fill="var(--accent-primary)" fillOpacity={0.18} stroke="var(--accent-primary)" strokeWidth={1.6 * inv * 0.78} />
+                  <line x1={hp.x} y1={loupeCy + loupeR} x2={hp.x} y2={hp.y - 10 * inv * 0.7} stroke="var(--accent-primary)" strokeWidth={1.4 * inv * 0.8} strokeDasharray="3 2" opacity={0.85} />
+                  {/* Loupe outer bezel */}
+                  <circle cx={hp.x} cy={loupeCy} r={loupeR + 1.5} fill="#0C0D11" fillOpacity={0.94} stroke="var(--accent-primary)" strokeWidth={2.2 * inv * 0.75} />
+                  {/* Magnified mini-view (1.8x) inside clip */}
+                  <g clipPath={`url(#${clipId})`}>
+                    <g transform={`translate(${hp.x}, ${loupeCy}) scale(1.75) translate(${-hp.x}, ${-hp.y})`}>
+                      {nearbyHoles.map(({ id, p }) => {
+                        const nst = snapshot.holes[id];
+                        const isCur = id === hoverHole;
+                        const fill = isCur ? 'var(--accent-primary)' : nst?.logic === 'HIGH' ? '#10B981' : nst?.logic === 'LOW' ? '#64748B' : '#334155';
+                        return (
+                          <circle
+                            key={id}
+                            cx={p.x}
+                            cy={p.y}
+                            r={isCur ? 3.4 : 2.3}
+                            fill={fill}
+                            stroke={isCur ? '#ECFEFF' : '#0F172A'}
+                            strokeWidth={isCur ? 0.9 : 0.4}
+                          />
+                        );
+                      })}
+                    </g>
+                    <line x1={hp.x - 8 * inv * 0.8} y1={loupeCy} x2={hp.x + 8 * inv * 0.8} y2={loupeCy} stroke="var(--accent-primary)" strokeWidth={1.1 * inv * 0.75} opacity={0.75} />
+                    <line x1={hp.x} y1={loupeCy - 8 * inv * 0.8} x2={hp.x} y2={loupeCy + 8 * inv * 0.8} stroke="var(--accent-primary)" strokeWidth={1.1 * inv * 0.75} opacity={0.75} />
+                  </g>
+                  {/* Readout badge under loupe rim */}
+                  <g transform={`translate(${hp.x}, ${loupeCy - loupeR - 11 * inv * 0.8}) scale(${inv * 0.82})`}>
+                    <rect x={-38} y={-10} width={76} height={19} rx={6} fill="#0C0D11" stroke="var(--accent-primary)" strokeWidth={1.4} />
+                    <text y={3} textAnchor="middle" fill="#ECFEFF" fontSize={9.5} fontWeight={700} className="font-mono-tech select-none">
+                      {labelText} · {voltText}
+                    </text>
+                  </g>
+                </g>
+              );
+            })()}
+
+            {/* Instant Signal Probe Tooltip on Desktop Hole Hover */}
+            {!activeTouchPointer && hoverHole && !draggingComp && toolMode !== 'place' && (() => {
+              const hp = getHoleCoords(hoverHole, components, holeOpts);
+              if (!hp) return null;
+              const st = snapshot.holes[hoverHole];
+              if (!st) return null;
+              const inv = Math.max(0.55, Math.min(1.5, 1 / Math.max(0.4, vp.scale)));
+              const labelText = hoverHole.replace(/^B\d+:/, '');
+              const logic = st.logic ?? 'FLT';
+              const logicColor = logic === 'HIGH' ? '#22C55E' : logic === 'LOW' ? '#94A3B8' : '#F59E0B';
+              const netShort = (netLabels.find((n) => n.holeId === hoverHole)?.name ?? (st.netId || '')).slice(0, 8);
+              const voltStr = st.voltage !== null ? `${st.voltage.toFixed(2)}V` : '—';
+              const tipText = `${labelText}  ${voltStr}  ${logic}${netShort ? ` · ${netShort}` : ''}`;
+              const w = Math.max(96, tipText.length * 6.0 + 18);
+              return (
+                <g className="pointer-events-none" transform={`translate(${hp.x}, ${hp.y - 22 * inv}) scale(${inv * 0.9})`}>
+                  <rect x={-w / 2} y={-11} width={w} height={21} rx={6} fill="#0C0D11" fillOpacity={0.93} stroke={logicColor} strokeWidth={1.2} />
+                  <circle cx={-w / 2 + 9} cy={-0.5} r={3} fill={logicColor} />
+                  <text x={5} y={3} textAnchor="middle" fill="#F3FAFB" fontSize={9.5} fontWeight={600} className="font-mono-tech select-none">
+                    {tipText}
+                  </text>
+                </g>
+              );
+            })()}
 
             {toolMode === 'solder' && solderSubMode === 'bridge' && solderStartPt && hoverSvgPt && (
               <g className="pointer-events-none">
@@ -2423,9 +2992,21 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
       {/* Placement / Wiring / Bus / Net / Solder Mode Helper Banner */}
       {toolMode === 'place' && pendingPlaceType && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 sm:gap-3 rounded-xl studio-surface border border-amber-500/45 px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs shadow-lg">
+        <div
+          className={`pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 sm:gap-3 rounded-xl studio-surface px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs shadow-lg border ${
+            placementMeta?.hasConflict ? 'border-rose-500/60' : 'border-[var(--accent-primary)]/50'
+          }`}
+        >
           <span className="truncate">
-            Tap board to place <strong className="text-amber-600 dark:text-amber-400">{COMPONENT_CATALOG[pendingPlaceType].name}</strong>
+            Place <strong className="text-[var(--accent-primary)]">{COMPONENT_CATALOG[pendingPlaceType].name}</strong>
+            {placementMeta && !placementMeta.isWs && (
+              <span className={`ms-1.5 font-mono-tech font-bold ${placementMeta.hasConflict ? 'text-rose-400' : 'text-emerald-400'}`}>
+                → {placementMeta.anchorShort}
+                {placementMeta.pinsSummary ? ` [${placementMeta.pinsSummary}]` : ''}
+                {placementMeta.hasConflict ? ' · Occupied' : ''}
+              </span>
+            )}
+            <span className="hidden md:inline ms-2 opacity-60 text-[10px]">Arrows: 1-hole nudge</span>
           </span>
           <button onClick={onCancelPlace} className="shrink-0 min-h-[28px] px-2.5 py-0.5 rounded-lg studio-elevated font-medium">
             Cancel
@@ -2434,17 +3015,35 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       )}
 
       {(toolMode === 'wire' || toolMode === 'bus') && (
-        <div className="pointer-events-none absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface px-3 py-1.5 text-[11px] sm:text-xs shadow-md">
-          <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: activeWireColor }} />
+        <div
+          className={`pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface px-3 py-1.5 text-[11px] sm:text-xs shadow-md border ${
+            wireSameNet ? 'border-amber-500/60' : 'border-[var(--accent-primary)]/40'
+          }`}
+        >
+          <span className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: wireSameNet ? '#F59E0B' : activeWireColor }} />
           <span className="truncate">
             {toolMode === 'bus'
               ? wireStartHole
-                ? `Bus (${busWidth}×) from ${wireStartHole} → Tap target hole`
+                ? `Bus (${busWidth}×) from ${wireStartHole.replace(/^\d+:/, '')} → Tap target`
                 : `Drag or tap 2 holes for ${busWidth}-wire parallel bus`
               : wireStartHole
-              ? `From ${wireStartHole} → Tap or release on target hole`
+              ? wireSameNet
+                ? `⚠ ${wireStartHole.replace(/^\d+:/, '')} → ${hoverHole?.replace(/^\d+:/, '')} · Same node`
+                : `From ${wireStartHole.replace(/^\d+:/, '')}${hoverHole && hoverHole !== wireStartHole ? ` → ${hoverHole.replace(/^\d+:/, '')}` : ' → Tap or drag to target'}`
               : 'Drag or tap two holes/pins to wire'}
           </span>
+          {wireStartHole && (
+            <button
+              type="button"
+              onClick={() => {
+                setWireStartHole(null);
+                setDragWirePoint(null);
+              }}
+              className="shrink-0 min-h-[28px] px-2.5 py-0.5 rounded-lg studio-elevated font-medium touch-manipulation"
+            >
+              Cancel
+            </button>
+          )}
         </div>
       )}
 
@@ -2454,12 +3053,13 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
             <Flame className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Soldering Station</span>
           </div>
-          <div className="flex items-center gap-0.5 rounded-lg studio-inset p-0.5">
+          <div className="flex flex-wrap items-center gap-0.5 rounded-lg studio-inset p-0.5">
             {(
               [
-                ['joint', 'Pin Solder'],
-                ['bridge', 'Solder Bridge'],
-                ['desolder', 'Desolder'],
+                ['joint', 'Iron'],
+                ['bridge', 'Bridge'],
+                ['desolder', 'Pump'],
+                ['hot_air', 'Hot-Air'],
               ] as const
             ).map(([m, lbl]) => (
               <button
@@ -2469,7 +3069,9 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
                 className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
                   solderSubMode === m
                     ? m === 'desolder'
-                      ? 'studio-accent-btn font-semibold'
+                      ? 'bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold'
+                      : m === 'hot_air'
+                      ? 'bg-rose-500 text-white font-semibold'
                       : 'bg-orange-500 text-slate-950 font-semibold'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
@@ -2521,7 +3123,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       )}
 
       {toolMode === 'net' && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface border border-cyan-500/40 px-3 py-1.5 text-[11px] sm:text-xs text-cyan-700 dark:text-cyan-200 shadow-md">
+        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] flex items-center gap-2 rounded-xl studio-surface border border-[var(--accent-primary)]/45 px-3 py-1.5 text-[11px] sm:text-xs text-[var(--text-primary)] shadow-md">
           <span className="truncate">{highlightedNetId ? `Highlighting Net: ${highlightedNetId}` : 'Tap any wire or hole to highlight its net'}</span>
           {highlightedNetId && (
             <button onClick={() => onHighlightNet(null)} className="shrink-0 px-2 py-0.5 rounded studio-elevated">Clear</button>
@@ -2530,8 +3132,8 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       )}
 
       {toolMode === 'label' && (
-        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar flex items-center gap-1.5 rounded-xl studio-surface border border-cyan-500/50 px-3 py-1.5 text-xs shadow-xl">
-          <span className="font-semibold text-cyan-700 dark:text-cyan-300 whitespace-nowrap">Label:</span>
+        <div className="pointer-events-auto absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-16px)] overflow-x-auto no-scrollbar flex items-center gap-1.5 rounded-xl studio-surface border border-[var(--accent-primary)]/50 px-3 py-1.5 text-xs shadow-xl">
+          <span className="font-semibold text-[var(--accent-primary)] whitespace-nowrap">Label:</span>
           <input
             type="text"
             maxLength={12}
@@ -2568,9 +3170,9 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
       {/* Zoom & Fit Controls */}
       <div className="absolute right-3 bottom-3 z-20 flex flex-col gap-1.5">
-        <button type="button" aria-label="Zoom In" onClick={() => setVp((v) => ({ ...v, scale: Math.min(3.5, v.scale * 1.2) }))} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface flex items-center justify-center text-base font-semibold shadow-md">+</button>
-        <button type="button" aria-label="Zoom Out" onClick={() => setVp((v) => ({ ...v, scale: Math.max(0.3, v.scale * 0.83) }))} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface flex items-center justify-center text-base font-semibold shadow-md">−</button>
-        <button type="button" aria-label="Fit Board" onClick={fitToScreen} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface text-[var(--text-secondary)] flex items-center justify-center text-[11px] font-mono-tech font-semibold shadow-md">FIT</button>
+        <button type="button" aria-label="Zoom In" onClick={() => scheduleVp({ ...vpRef.current, scale: Math.min(3.5, vpRef.current.scale * 1.2) })} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface flex items-center justify-center text-base font-semibold shadow-md touch-manipulation">+</button>
+        <button type="button" aria-label="Zoom Out" onClick={() => scheduleVp({ ...vpRef.current, scale: Math.max(0.3, vpRef.current.scale * 0.83) })} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface flex items-center justify-center text-base font-semibold shadow-md touch-manipulation">−</button>
+        <button type="button" aria-label="Fit Board" onClick={fitToScreen} className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl studio-surface text-[var(--text-secondary)] flex items-center justify-center text-[11px] font-mono-tech font-semibold shadow-md touch-manipulation">FIT</button>
       </div>
     </div>
   );

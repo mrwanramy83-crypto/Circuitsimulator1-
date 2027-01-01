@@ -40,6 +40,7 @@ import { PAD_PLATING_CSS, SUBSTRATE_HEX } from './three/sceneMaterials';
 interface ComponentInspectorProps {
   selectedComp: BreadboardComponent | null;
   selectedWire: Wire | null;
+  components?: BreadboardComponent[];
   netLabels?: NetLabel[];
   snapshot: SimulationSnapshot;
   protoConfig?: ProtoBoardConfig;
@@ -78,9 +79,16 @@ const SUBSTRATE_COLORS: ProtoSubstrateColor[] = [
 ];
 const PAD_PLATINGS: ProtoPadPlating[] = ['copper', 'tin', 'gold'];
 
+const E12_OHMS = [47, 56, 68, 82, 100, 120, 150, 180, 220, 270, 330, 390, 470, 560, 680, 820, 1000, 1200, 1500, 2200];
+
+function nearestE12(val: number): number {
+  return E12_OHMS.reduce((best, cur) => (Math.abs(cur - val) < Math.abs(best - val) ? cur : best), E12_OHMS[0]);
+}
+
 export const ComponentInspector: React.FC<ComponentInspectorProps> = ({
   selectedComp,
   selectedWire,
+  components = [],
   netLabels = [],
   snapshot,
   protoConfig,
@@ -103,6 +111,8 @@ export const ComponentInspector: React.FC<ComponentInspectorProps> = ({
   const [resUnit, setResUnit] = useState<'ohm' | 'kohm' | 'mohm'>('ohm');
   const [capUnit, setCapUnit] = useState<'pF' | 'nF' | 'uF'>('uF');
   const [indUnit, setIndUnit] = useState<'uH' | 'mH'>('mH');
+  const [ledCalcSupplyV, setLedCalcSupplyV] = useState<number>(5);
+  const [ledCalcMa, setLedCalcMa] = useState<number>(15);
 
   const containerCls = embedded
     ? 'w-full p-3 space-y-3 text-xs'
@@ -881,6 +891,81 @@ export const ComponentInspector: React.FC<ComponentInspectorProps> = ({
               className="w-full accent-amber-500 h-1.5"
             />
           </label>
+          {(() => {
+            const rawOhms = Math.max(0, (ledCalcSupplyV - ledVisual.vf) / Math.max(0.001, ledCalcMa / 1000));
+            const recOhms = nearestE12(rawOhms);
+            const actualMa = Math.max(0, ((ledCalcSupplyV - ledVisual.vf) / recOhms) * 1000);
+            const powerMw = actualMa * actualMa * recOhms * 0.001;
+            const ledNets = new Set(
+              selectedComp.pinHoles.map((h) => snapshot.holes[h]?.netId).filter(Boolean)
+            );
+            const linkedResistor = components.find(
+              (c) =>
+                c.type === 'RESISTOR' &&
+                c.pinHoles.some((h) => {
+                  const nid = snapshot.holes[h]?.netId;
+                  return nid && ledNets.has(nid);
+                })
+            );
+            return (
+              <div className="mt-2 rounded-lg studio-inset border border-[var(--border-subtle)] p-2 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {lang === 'ar' ? 'حاسبة المقاومة السريعة' : 'Quick Resistor Calc'}
+                  </span>
+                  <span className="font-mono-tech text-[var(--accent-primary)] font-semibold">
+                    {formatOhms(recOhms)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[3.3, 5, 9, 12].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setLedCalcSupplyV(v)}
+                      className={`flex-1 py-0.5 rounded font-mono-tech text-[10px] transition-colors ${
+                        ledCalcSupplyV === v
+                          ? 'bg-[var(--accent-primary)] text-slate-950 font-semibold'
+                          : 'studio-elevated text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {v}V
+                    </button>
+                  ))}
+                </div>
+                <label className="block">
+                  <div className="flex justify-between font-mono-tech text-[10px] text-[var(--text-muted)] mb-0.5">
+                    <span>{lang === 'ar' ? 'التيار المستهدف' : 'Target current'}</span>
+                    <span>{ledCalcMa} mA</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={25}
+                    step={1}
+                    value={ledCalcMa}
+                    onChange={(e) => setLedCalcMa(Number(e.target.value))}
+                    className="w-full accent-[var(--accent-primary)] h-1"
+                  />
+                </label>
+                <div className="flex items-center justify-between font-mono-tech text-[10px] text-[var(--text-muted)]">
+                  <span>≈ {actualMa.toFixed(1)} mA</span>
+                  <span>{powerMw.toFixed(0)} mW</span>
+                </div>
+                {linkedResistor && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateCompProps(linkedResistor.id, { resistance: recOhms })}
+                    className="w-full py-1 rounded-md bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/45 text-[var(--accent-primary)] font-semibold text-[10.5px] hover:bg-[var(--accent-primary)]/25 transition-colors"
+                  >
+                    {lang === 'ar'
+                      ? `تطبيق ${formatOhms(recOhms)} على المقاومة المتصلة`
+                      : `Apply ${formatOhms(recOhms)} to linked resistor`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

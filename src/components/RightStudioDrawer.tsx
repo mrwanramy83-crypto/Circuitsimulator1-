@@ -208,6 +208,7 @@ export const RightStudioDrawer: React.FC<RightStudioDrawerProps> = ({
               embedded
               selectedComp={selectedComp}
               selectedWire={selectedWire}
+              components={project.components}
               netLabels={netLabels}
               snapshot={snapshot}
               protoConfig={protoConfig}

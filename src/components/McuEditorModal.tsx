@@ -20,13 +20,16 @@ import {
   DEFAULT_MICROPYTHON_SKETCH,
   validateArduinoSketch,
 } from '../engine/mcuEngine';
-import { BreadboardComponent, McuRuleBlock, SerialLogEntry } from '../types/circuit';
+import { componentTypeToFlashTarget } from '../engine/firmwareFlasher';
+import { BreadboardComponent, CircuitProject, McuRuleBlock, SerialLogEntry } from '../types/circuit';
 import { StudioLang } from '../types/studio';
 import { ArduinoCodeEditor, ArduinoCodeEditorHandle } from './ArduinoCodeEditor';
+import { FirmwareFlasherPanel } from './FirmwareFlasherPanel';
 
 interface McuEditorModalProps {
   open: boolean;
   comp: BreadboardComponent | null;
+  project?: CircuitProject | null;
   serialLogs: SerialLogEntry[];
   lang?: StudioLang;
   onUpdateProps: (id: string, patch: Partial<BreadboardComponent['props']>) => void;
@@ -156,6 +159,7 @@ const PY_SNIPPETS = [
 export const McuEditorModal: React.FC<McuEditorModalProps> = ({
   open,
   comp,
+  project,
   serialLogs,
   lang = 'en',
   onUpdateProps,
@@ -164,7 +168,7 @@ export const McuEditorModal: React.FC<McuEditorModalProps> = ({
   onClose,
 }) => {
   const isAr = lang === 'ar';
-  const [tab, setTab] = useState<'code' | 'blocks' | 'serial' | 'plotter'>('code');
+  const [tab, setTab] = useState<'code' | 'blocks' | 'serial' | 'plotter' | 'flash'>('code');
   const [serialInput, setSerialInput] = useState('');
   const [verifiedNonce, setVerifiedNonce] = useState(0);
   const editorRef = useRef<ArduinoCodeEditorHandle | null>(null);
@@ -293,6 +297,7 @@ export const McuEditorModal: React.FC<McuEditorModalProps> = ({
               ['blocks', isAr ? 'الكتل المرئية' : 'Visual Blocks'],
               ['serial', `${isAr ? 'المنفذ التسلسلي' : 'Serial'} (${serialLogs.length})`],
               ['plotter', isAr ? 'الراسم البياني' : 'Plotter'],
+              ['flash', isAr ? 'رفع USB' : 'Flash USB'],
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -624,6 +629,19 @@ export const McuEditorModal: React.FC<McuEditorModalProps> = ({
                 </svg>
               </div>
             </div>
+          )}
+
+          {tab === 'flash' && (
+            <FirmwareFlasherPanel
+              projectName={project?.name || cat.shortName}
+              code={code}
+              language={isPython ? 'micropython' : 'cpp'}
+              target={componentTypeToFlashTarget(comp.type)}
+              mcuType={comp.type}
+              project={project}
+              lang={lang}
+              compact
+            />
           )}
         </div>
       </div>

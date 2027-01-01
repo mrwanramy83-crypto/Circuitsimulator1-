@@ -6,7 +6,6 @@ import {
   BookOpen,
   Box,
   Cable,
-  Camera,
   CircuitBoard,
   Clock,
   Code2,
@@ -14,6 +13,7 @@ import {
   Flame,
   FlipVertical2,
   GitFork,
+  ListChecks,
   MousePointer2,
   Network,
   OctagonAlert,
@@ -42,14 +42,15 @@ import {
   Wrench,
   Zap,
   Bot,
+  Bookmark,
   ChevronDown,
   FolderCode,
   LayoutGrid,
-  Printer,
-  ToggleRight,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import { AiCircuitBar, AiGeneratedCircuitPayload } from './AiCircuitBar';
-import { AiArena3DView } from './AiArena3DView';
 import { BomTableView } from './BomTableView';
 import { BottomInstrumentsDrawer } from './BottomInstrumentsDrawer';
 import { Breadboard3DCanvas, CameraSnapshot } from './Breadboard3DCanvas';
@@ -60,22 +61,19 @@ import { ComponentDrawer } from './ComponentDrawer';
 import { ComponentInspector } from './ComponentInspector';
 import { FilesHubTab } from './FilesHubTab';
 import { HealthDiagnosticsPanel } from './HealthDiagnosticsPanel';
-import { Kl31001LabView } from './Kl31001LabView';
 import { LogicProbePanel } from './LogicProbePanel';
-import { McadStudioView } from './McadStudioView';
 import { McuEditorModal } from './McuEditorModal';
 import { OscilloscopeBottomSheet } from './OscilloscopeBottomSheet';
 import { PcbView } from './PcbView';
+import { UnifiedRoboticsMcadArena } from './UnifiedRoboticsMcadArena';
 import { RightStudioDrawer, RightStudioTab } from './RightStudioDrawer';
 import { SchematicView } from './SchematicView';
 import { ShareExportModal } from './ShareExportModal';
-import { PerfboardConverterModal, PhotoVisionScannerModal } from './StudioExtraModals';
+import { PerfboardConverterModal } from './StudioExtraModals';
 import { CustomIcCreatorModal, SaveModuleModal } from './StudioModals';
 import { TutorialOverlay, TutorialPickerModal } from './TutorialOverlay';
-import { createDefaultMcadSpec } from './three/mcad3D';
 import { evaluateSolderQuality } from './three/solderingRig3D';
 import { loadAiAdapterConfig, saveAiAdapterConfig, UniversalAiConfig } from '../types/aiAdapter';
-import { McadDesignSpec } from '../types/mcad';
 import { COMPONENT_CATALOG, PROTOBOARD_VARIANTS, WIRE_COLORS } from '../data/components';
 import {
   CIRCUIT_CHALLENGES,
@@ -93,19 +91,25 @@ import {
   getBoardCount,
   getHoleCoords,
   getNextRotation,
+  makeRailHole,
   makeStripHole,
+  makeWorkspaceAnchor,
   normalizeAnchorForPlacement,
   parseHoleId,
+  parseWorkspaceAnchor,
   PROTO_SIZE_PRESETS,
   resolveBoardConfig,
 } from '../engine/breadboard';
+import { generateBreadboardGuideFromProject } from '../engine/blueprintEngine';
 import { CollabClient } from '../engine/collabClient';
 import { DEFAULT_ARDUINO_SKETCH, DEFAULT_MCU_BLOCKS } from '../engine/mcuEngine';
 import { PngExportResult } from '../engine/shareExport';
 import { simulateExtendedCircuitStep } from '../engine/proteusPartsSim';
 import { circuitAudio, StudioAudioPrefs } from '../engine/soundEffects';
 import { circuitHaptics } from '../engine/haptics';
-import { evaluateTutorialStep } from '../engine/tutorialEngine';
+import { evaluateTutorialStep, runTruthTableGrader, TruthTableGradeResult } from '../engine/tutorialEngine';
+import { LearningProgressState } from '../engine/progressStore';
+import type { MaroLiveEvent } from './MaroGuideWidget';
 import {
   BoardStyle,
   BreadboardComponent,
@@ -131,6 +135,7 @@ import {
   CollabParticipantView,
   CustomIcDefinition,
   CustomModuleDefinition,
+  isLightColor,
   matchesKeybinding,
   PrimaryDockTab,
   StudioProfile,
@@ -174,11 +179,19 @@ interface StudioWorkspaceProps {
   onOpenCommandPalette: () => void;
   onSaveProjectToDashboard: (proj: CircuitProject, thumbnailDataUrl?: string) => void;
   onOpenMyProjects?: () => void;
+  progress?: LearningProgressState;
+  onMissionEvent?: (ev: Omit<MaroLiveEvent, 'nonce'>) => void;
+  onMissionCompleted?: (trackId: string) => void;
+  onTruthTablePassed?: (trackId: string) => void;
   cameraGetterRef: React.MutableRefObject<(() => CameraSnapshot | null) | null>;
   externalCameraPreset: { position: [number, number, number]; target: [number, number, number]; nonce: number } | null;
   onSetExternalCameraPreset: (preset: { position: [number, number, number]; target: [number, number, number]; nonce: number } | null) => void;
   pendingQuickPlaceType?: ComponentType | null;
   onClearQuickPlace?: () => void;
+  initialDynamicTutorial?: TutorialTrack | null;
+  onConsumePendingBuilderExtras?: () => void;
+  onOpenBuilderWithProject?: (proj: CircuitProject) => void;
+  onOpenBuilderWithPrompt?: (prompt: string) => void;
 }
 
 export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
@@ -195,11 +208,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   onOpenCommandPalette,
   onSaveProjectToDashboard,
   onOpenMyProjects,
+  progress,
+  onMissionEvent,
+  onMissionCompleted,
+  onTruthTablePassed,
   cameraGetterRef,
   externalCameraPreset,
   onSetExternalCameraPreset,
   pendingQuickPlaceType,
   onClearQuickPlace,
+  initialDynamicTutorial,
+  onConsumePendingBuilderExtras,
+  onOpenBuilderWithProject,
+  onOpenBuilderWithPrompt,
 }) => {
   const lang = studioProfile.lang;
   const [project, setProject] = useState<CircuitProject>(() => cloneProject(initialProject));
@@ -208,12 +229,21 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
   const [primaryTab, setPrimaryTab] = useState<PrimaryDockTab>('studio');
   const [workspaceMode, setWorkspaceMode] = useState<StudioWorkspaceMode>(initialWorkspaceMode);
-  const [mcadSpec, setMcadSpec] = useState<McadDesignSpec>(() => createDefaultMcadSpec('snap_box'));
-  const [isMcadMounted, setIsMcadMounted] = useState(false);
   const [aiConfig, setAiConfig] = useState<UniversalAiConfig>(() => loadAiAdapterConfig());
   const [isRunning, setIsRunning] = useState(true);
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [activeWireColor, setActiveWireColor] = useState<string>(WIRE_COLORS[0].hex);
+  const [draggingLibraryType, setDraggingLibraryType] = useState<ComponentType | null>(null);
+  useEffect(() => {
+    if (!draggingLibraryType) return;
+    const clear = () => setDraggingLibraryType(null);
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [draggingLibraryType]);
   const [activeNetLabelName, setActiveNetLabelName] = useState<string>('CLK');
   const [busWidth, setBusWidth] = useState<number>(4);
   const [solderSubMode, setSolderSubMode] = useState<SolderSubMode>('joint');
@@ -221,6 +251,26 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showViewsMenu, setShowViewsMenu] = useState(false);
+  const [showCheckpoints, setShowCheckpoints] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
+  const [dismissedAlertSig, setDismissedAlertSig] = useState<string | null>(null);
+  const [autoWireColor, setAutoWireColor] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('marolab_auto_wire_color') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [checkpoints, setCheckpoints] = useState<
+    Array<{ id: string; label: string; createdAt: number; project: CircuitProject }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem(`marolab_checkpoints_${projectId || 'default'}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [pendingPlaceType, setPendingPlaceType] = useState<ComponentType | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probedHole, setProbedHole] = useState<string | null>(null);
@@ -233,6 +283,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [scopeSheetOpen, setScopeSheetOpen] = useState(false);
   const [scopeVirtualCh1Hole, setScopeVirtualCh1Hole] = useState<string | null>(null);
   const [scopeVirtualCh2Hole, setScopeVirtualCh2Hole] = useState<string | null>(null);
+  const [pendingScopePickCh, setPendingScopePickCh] = useState<1 | 2 | null>(null);
   const [mobilePartsOpen, setMobilePartsOpen] = useState(false);
   const [simTimeDisplayMs, setSimTimeDisplayMs] = useState(0);
 
@@ -262,7 +313,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   // Modals
   const [showAiBar, setShowAiBar] = useState(false);
   const [showPerfConverter, setShowPerfConverter] = useState(false);
-  const [showVisionScanner, setShowVisionScanner] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showHealthModal, setShowHealthModal] = useState(false);
   const [showChallenges, setShowChallenges] = useState(false);
@@ -273,9 +323,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [saveProjectTitle, setSaveProjectTitle] = useState('');
   const [mcuEditorCompId, setMcuEditorCompId] = useState<string | null>(null);
 
+  const [dynamicTutorial, setDynamicTutorial] = useState<TutorialTrack | null>(null);
   const [activeTutorialId, setActiveTutorialId] = useState<TutorialTrack['id'] | null>(null);
   const [tutorialStepIdx, setTutorialStepIdx] = useState(0);
   const [tutorialFocusNonce, setTutorialFocusNonce] = useState(0);
+  const [truthTableResult, setTruthTableResult] = useState<TruthTableGradeResult | null>(null);
+  const prevStepDoneKeyRef = useRef<string | null>(null);
+  const celebratedMissionRef = useRef<string | null>(null);
+  const activeTutorialStepRef = useRef<TutorialStep | null>(null);
   const [activeChallengeId, setActiveChallengeId] = useState(CIRCUIT_CHALLENGES[1].id);
   const [completedChallengeIds, setCompletedChallengeIds] = useState<string[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -365,6 +420,16 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       setToolMode('solder');
     }
   }, [workspaceModeNonce, initialWorkspaceMode]);
+
+  // Apply dynamic guided tutorial handed off from AI Hardware Builder
+  useEffect(() => {
+    if (!initialDynamicTutorial) return;
+    setDynamicTutorial(initialDynamicTutorial);
+    setActiveTutorialId(initialDynamicTutorial.id);
+    setTutorialStepIdx(0);
+    setTutorialFocusNonce((n) => n + 1);
+    onConsumePendingBuilderExtras?.();
+  }, [initialDynamicTutorial, onConsumePendingBuilderExtras]);
 
   const prevWorkspaceModeRef = useRef<StudioWorkspaceMode>(initialWorkspaceMode);
   const savedBreadboardBeforeSolderRef = useRef<ProtoBoardConfig | null>(null);
@@ -619,7 +684,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             logic3: readProbe('LOGIC_CH3'),
           },
         ];
-        return updated.length > 720 ? updated.slice(updated.length - 720) : updated;
+        return updated.length > 1500 ? updated.slice(updated.length - 1500) : updated;
       });
     }
 
@@ -708,9 +773,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     if (snapshot.shortCircuit && !prevShortCircuitRef.current) {
       circuitAudio.playShortCircuitWarning();
       circuitHaptics.vibrateShortCircuit();
+      onMissionEvent?.({
+        type: 'short-circuit',
+        messageAr: 'تنبيه: تم اكتشاف قصر في الدائرة! راجع أسلاك VCC و GND فوراً.',
+        messageEn: 'Short circuit detected! Check your VCC and GND rails immediately.',
+      });
     }
     prevShortCircuitRef.current = snapshot.shortCircuit;
-  }, [snapshot.shortCircuit]);
+  }, [snapshot.shortCircuit, onMissionEvent]);
 
   useEffect(() => {
     return () => {
@@ -724,18 +794,135 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
+  // Persist auto wire color & checkpoints
+  useEffect(() => {
+    try {
+      localStorage.setItem('marolab_auto_wire_color', autoWireColor ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [autoWireColor]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`marolab_checkpoints_${projectId || 'default'}`, JSON.stringify(checkpoints));
+    } catch {
+      // ignore
+    }
+  }, [checkpoints, projectId]);
+
+  const inferWireColor = useCallback(
+    (fromHole: string, toHole: string, fallback: string, curProj: CircuitProject): string => {
+      if (!autoWireColor) return fallback;
+      const isPowerToken = (h: string) => {
+        if (/:\s*[LR]\+\d*$/i.test(h) || /[LR]\+\d+$/i.test(h) || h.includes('+1') || h.includes('+2')) return true;
+        const lbl = (curProj.netLabels ?? []).find((n) => n.holeId === h)?.name?.toUpperCase() ?? '';
+        if (/^(VCC|VDD|5V|3V3|3\.3V|VIN|\+V|9V|12V)/.test(lbl)) return true;
+        const owner = curProj.components.find((c) => c.pinHoles.includes(h));
+        if (owner) {
+          const idx = owner.pinHoles.indexOf(h);
+          const pName = (COMPONENT_CATALOG[owner.type]?.pins[idx]?.name ?? '').toUpperCase();
+          if (/^(VCC|VDD|5V|3\.3V|3V3|VIN|\+|V\+|POS)$/.test(pName)) return true;
+        }
+        return false;
+      };
+      const isGndToken = (h: string) => {
+        if (/:\s*[LR]-\d*$/i.test(h) || /[LR]-\d+$/i.test(h) || h.includes('-1') || h.includes('-2')) return true;
+        const lbl = (curProj.netLabels ?? []).find((n) => n.holeId === h)?.name?.toUpperCase() ?? '';
+        if (/^(GND|VSS|0V|NEG)/.test(lbl)) return true;
+        const owner = curProj.components.find((c) => c.pinHoles.includes(h));
+        if (owner) {
+          const idx = owner.pinHoles.indexOf(h);
+          const pName = (COMPONENT_CATALOG[owner.type]?.pins[idx]?.name ?? '').toUpperCase();
+          if (/^(GND|VSS|0V|-|NEG|COM)$/.test(pName)) return true;
+        }
+        return false;
+      };
+      if (isPowerToken(fromHole) || isPowerToken(toHole)) return '#EF4444';
+      if (isGndToken(fromHole) || isGndToken(toHole)) return '#1E293B';
+      return fallback;
+    },
+    [autoWireColor]
+  );
+
   // Core Editing Handlers
   const handleAddWire = useCallback(
     (fromHole: string, toHole: string, color: string) => {
+      if (!fromHole || !toHole || fromHole === toHole) return;
+      const safeColor =
+        typeof color === 'string' && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(color.trim())
+          ? color.trim()
+          : '#22D3EE';
+      let duplicateFound = false;
+      commitProject((prev) => {
+        const exists = prev.wires.some(
+          (w) =>
+            (w.fromHole === fromHole && w.toHole === toHole) ||
+            (w.fromHole === toHole && w.toHole === fromHole)
+        );
+        if (exists) {
+          duplicateFound = true;
+          return prev;
+        }
+        const id = `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        return {
+          ...prev,
+          wires: [
+            ...prev.wires,
+            { id, fromHole, toHole, color: inferWireColor(fromHole, toHole, safeColor, prev) },
+          ],
+        };
+      });
+      if (duplicateFound) {
+        setToastMsg(lang === 'ar' ? 'السلك موصّل بالفعل بين هاتين النقطتين' : 'Wire already connects these two holes');
+        return;
+      }
       circuitAudio.playWirePop();
       circuitHaptics.vibrateWireConnect(false);
-      const id = `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      commitProject((prev) => ({
-        ...prev,
-        wires: [...prev.wires, { id, fromHole, toHole, color }],
-      }));
     },
-    [commitProject]
+    [commitProject, inferWireColor, lang]
+  );
+
+  const handleAutoTidyWires = useCallback(() => {
+    circuitAudio.playWirePop();
+    commitProject((prev) => ({
+      ...prev,
+      wires: prev.wires
+        .filter((w) => w.fromHole && w.toHole && w.fromHole !== w.toHole)
+        .map((w) => ({
+          ...w,
+          routingStyle: 'orthogonal' as const,
+          waypoints: undefined,
+        })),
+    }));
+    setToastMsg(lang === 'ar' ? 'تم ترتيب الأسلاك تلقائياً بمسارات نظيفة' : 'Wires tidied into clean orthogonal paths');
+  }, [commitProject, lang]);
+
+  const handleSaveCheckpoint = useCallback(() => {
+    const label =
+      checkpointLabel.trim() ||
+      (lang === 'ar' ? `لقطة ${checkpoints.length + 1}` : `Snapshot ${checkpoints.length + 1}`);
+    const entry = {
+      id: `cp_${Date.now()}`,
+      label,
+      createdAt: Date.now(),
+      project: cloneProject(project),
+    };
+    setCheckpoints((prev) => [entry, ...prev].slice(0, 6));
+    setCheckpointLabel('');
+    circuitAudio.playWirePop();
+    setToastMsg(lang === 'ar' ? `تم حفظ "${label}"` : `Saved checkpoint "${label}"`);
+  }, [checkpointLabel, checkpoints.length, lang, project]);
+
+  const handleRestoreCheckpoint = useCallback(
+    (cpId: string) => {
+      const target = checkpoints.find((c) => c.id === cpId);
+      if (!target) return;
+      commitProject(() => cloneProject(target.project));
+      setShowCheckpoints(false);
+      setToastMsg(lang === 'ar' ? `تمت استعادة "${target.label}"` : `Restored "${target.label}"`);
+    },
+    [checkpoints, commitProject, lang]
   );
 
   const handleAddBus = useCallback(
@@ -931,22 +1118,17 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   }, [commitProject]);
 
   const handleFlipBoard = useCallback(() => {
+    if (!(workspaceMode === 'solder' && boardHolder)) {
+      setIsBoardFlipped(false);
+      setToastMsg(lang === 'ar' ? 'تم منع عرض أسفل المجسم للحفاظ على وضوح الرؤية' : 'Underside camera view is locked');
+      return;
+    }
     setIsBoardFlipped((prev) => {
       const next = !prev;
-      if (workspaceMode === 'solder') {
-        setToolMode(next ? 'solder' : 'select');
-      }
-      // When the MCAD Robotic Arm Holder is mounted in Solder Mode, the arm wrist spins the PCB 180° while keeping the camera overhead
-      if (!(workspaceMode === 'solder' && boardHolder)) {
-        onSetExternalCameraPreset(
-          next
-            ? { position: [0.01, -18.5, 1.0], target: [0, 0.25, 0], nonce: Date.now() }
-            : { position: [3.2, 18.8, 5.8], target: [0, 0.25, 0], nonce: Date.now() }
-        );
-      }
+      setToolMode(next ? 'solder' : 'select');
       return next;
     });
-  }, [onSetExternalCameraPreset, workspaceMode, boardHolder]);
+  }, [workspaceMode, boardHolder, lang]);
 
   const handleChangePcb = useCallback(
     (nextPcb: PcbDesign) => {
@@ -1050,8 +1232,25 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       setSelectedId(id);
       setPendingPlaceType(null);
       setToolMode('select');
+
+      // Check if user placed a piece while a guided tutorial expects a specific anchor hole
+      const currentStep = activeTutorialStepRef.current;
+      if (
+        currentStep &&
+        onMissionEvent &&
+        currentStep.componentType &&
+        currentStep.anchorHole &&
+        type === currentStep.componentType &&
+        anchorHole !== currentStep.anchorHole
+      ) {
+        onMissionEvent({
+          type: 'wrong-spot',
+          messageAr: `جرّب وضع القطعة عند الثقب المضيء ${currentStep.anchorHole} بدل ${anchorHole}.`,
+          messageEn: `Try placing this part at the highlighted hole ${currentStep.anchorHole} instead of ${anchorHole}.`,
+        });
+      }
     },
-    [commitProject]
+    [commitProject, onMissionEvent]
   );
 
   const handlePlaceComponentAtSchematic = useCallback(
@@ -1162,10 +1361,29 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             if (timer.pinHoles[8]) setScopeVirtualCh2Hole(timer.pinHoles[8]);
           }
         }
+      } else {
+        setPendingScopePickCh(null);
       }
       return next;
     });
   }, [scopeVirtualCh1Hole, scopeVirtualCh2Hole]);
+
+  const handleBoardHoleProbe = useCallback(
+    (holeId: string | null) => {
+      setProbedHole(holeId);
+      if (holeId && pendingScopePickCh !== null) {
+        handleChangeScopeChannelHole(pendingScopePickCh, holeId);
+        setToastMsg(
+          lang === 'ar'
+            ? `تم توصيل القناة CH${pendingScopePickCh} بالنقطة ${holeId}`
+            : `Scope CH${pendingScopePickCh} attached to ${holeId}`
+        );
+        setPendingScopePickCh(null);
+        setToolMode('select');
+      }
+    },
+    [pendingScopePickCh, handleChangeScopeChannelHole, lang]
+  );
 
   const handleDeleteComponent = useCallback(
     (id: string) => {
@@ -1612,7 +1830,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         openSaveProjectDialog();
         return;
       }
-      if (showCustomIcModal || showSaveModuleModal || showSaveProjectModal || showShareModal || showPerfConverter || showVisionScanner) return;
+      if (showCustomIcModal || showSaveModuleModal || showSaveProjectModal || showShareModal || showPerfConverter) return;
       const kb = studioProfile.keybindings;
       if (matchesKeybinding(e, kb.simulate)) { e.preventDefault(); setIsRunning((r) => !r); return; }
       if (matchesKeybinding(e, kb.stepClock)) { e.preventDefault(); handleStepClockOnce(); return; }
@@ -1641,6 +1859,47 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         e.preventDefault();
         if (workspaceMode === 'schematic') handleUpdateCompProps(selectedComp.id, { schRot: ((selectedComp.props.schRot ?? 0) + 90) % 360 });
         else handleRotateComponent(selectedComp.id);
+        return;
+      }
+      if (
+        selectedComp &&
+        workspaceMode !== 'schematic' &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const dRow = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+        const dCol = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+        if (selectedComp.anchorHole.startsWith('ws:')) {
+          const ws = parseWorkspaceAnchor(selectedComp.anchorHole);
+          if (ws) {
+            const snapPrec = studioProfile.viewport.snapPrecision;
+            const step = (e.shiftKey ? 5 : 1) * (snapPrec === '1.27mm' ? 11 : snapPrec === 'free' ? 4 : 22);
+            const nextAnchor = makeWorkspaceAnchor(ws.x + dCol * step, ws.y + dRow * step, snapPrec);
+            handleMoveComponent(selectedComp.id, nextAnchor);
+          }
+          return;
+        }
+        const parsed = parseHoleId(selectedComp.anchorHole);
+        if (!parsed) return;
+        const cfg = resolveBoardConfig(project.protoConfig, project.boardStyle);
+        let candidate: string;
+        if (parsed.kind === 'rail' && parsed.railSide) {
+          candidate = makeRailHole(parsed.board, parsed.railSide, parsed.row + dRow, cfg.rows);
+        } else {
+          const nextCol = Math.max(0, Math.min(cfg.cols - 1, (parsed.colIndex ?? 0) + dCol));
+          const nextRow = Math.max(1, Math.min(cfg.rows, parsed.row + dRow));
+          candidate = makeStripHole(parsed.board, nextCol, nextRow, project.protoConfig, project.boardStyle);
+        }
+        const snapped = normalizeAnchorForPlacement(
+          selectedComp.type,
+          candidate,
+          selectedComp.props,
+          project.protoConfig,
+          project.boardStyle
+        );
+        if (snapped && snapped !== selectedComp.anchorHole) {
+          handleMoveComponent(selectedComp.id, snapped);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1648,17 +1907,20 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   }, [
     studioProfile.keybindings,
     studioProfile.cameraPresets,
+    studioProfile.viewport.snapPrecision,
     showCustomIcModal,
     showSaveModuleModal,
     showSaveProjectModal,
     showShareModal,
     showPerfConverter,
-    showVisionScanner,
     openSaveProjectDialog,
     selectedComp,
     selectedId,
     project.components,
+    project.protoConfig,
+    project.boardStyle,
     workspaceMode,
+    handleMoveComponent,
     handleRotateComponent,
     handleUpdateCompProps,
     handleDeleteComponent,
@@ -1669,22 +1931,103 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     onSetExternalCameraPreset,
   ]);
 
-  // Tutorials evaluation
-  const activeTutorialTrack = useMemo(() => TUTORIAL_TRACKS.find((t) => t.id === activeTutorialId) ?? null, [activeTutorialId]);
+  // Tutorials evaluation (supports both built-in tracks and dynamically generated guides)
+  const activeTutorialTrack = useMemo(() => {
+    if (dynamicTutorial && activeTutorialId === dynamicTutorial.id) return dynamicTutorial;
+    return TUTORIAL_TRACKS.find((t) => t.id === activeTutorialId) ?? null;
+  }, [activeTutorialId, dynamicTutorial]);
   const activeTutorialStep = useMemo(
     () => (activeTutorialTrack ? activeTutorialTrack.steps[tutorialStepIdx] ?? activeTutorialTrack.steps[0] ?? null : null),
     [activeTutorialTrack, tutorialStepIdx]
   );
+  activeTutorialStepRef.current = activeTutorialStep;
   const tutorialEval = useMemo(
-    () => (activeTutorialStep ? evaluateTutorialStep(activeTutorialStep, project, snapshot, challengeTrackerRef.current) : null),
-    [activeTutorialStep, project, snapshot]
+    () => (activeTutorialStep ? evaluateTutorialStep(activeTutorialStep, project, snapshot, challengeTrackerRef.current, lang) : null),
+    [activeTutorialStep, project, snapshot, lang]
   );
   const tutorialTarget = workspaceMode === '3d' || workspaceMode === 'solder' || workspaceMode === '2d' ? tutorialEval?.visual ?? null : null;
 
+  const isCurrentMissionComplete = useMemo(() => {
+    if (!activeTutorialTrack) return false;
+    return activeTutorialTrack.steps.every((s) =>
+      evaluateTutorialStep(s, project, snapshot, challengeTrackerRef.current, lang).completed
+    );
+  }, [activeTutorialTrack, project, snapshot, lang]);
+
+  useEffect(() => {
+    setTruthTableResult(null);
+  }, [activeTutorialId, project.components.length, project.wires.length]);
+
+  useEffect(() => {
+    if (!activeTutorialTrack || !activeTutorialStep || !tutorialEval) {
+      prevStepDoneKeyRef.current = null;
+      return;
+    }
+    const key = `${activeTutorialTrack.id}:${activeTutorialStep.id}`;
+    if (tutorialEval.completed && prevStepDoneKeyRef.current !== key) {
+      prevStepDoneKeyRef.current = key;
+      if (!isCurrentMissionComplete) {
+        onMissionEvent?.({
+          type: 'step-done',
+          messageAr: `ممتاز! أكملت خطوة "${activeTutorialStep.titleAr ?? activeTutorialStep.title}".`,
+          messageEn: `Nice work! Step "${activeTutorialStep.title}" verified.`,
+        });
+      }
+    } else if (!tutorialEval.completed && prevStepDoneKeyRef.current === key) {
+      prevStepDoneKeyRef.current = null;
+    }
+  }, [activeTutorialTrack, activeTutorialStep, tutorialEval, isCurrentMissionComplete, onMissionEvent]);
+
+  useEffect(() => {
+    if (!activeTutorialTrack) {
+      celebratedMissionRef.current = null;
+      return;
+    }
+    if (isCurrentMissionComplete && celebratedMissionRef.current !== activeTutorialTrack.id) {
+      celebratedMissionRef.current = activeTutorialTrack.id;
+      onMissionCompleted?.(activeTutorialTrack.id);
+      onMissionEvent?.({
+        type: 'mission-complete',
+        messageAr: `أحسنت! أتممت مهمة "${activeTutorialTrack.titleAr ?? activeTutorialTrack.title}" بنجاح!`,
+        messageEn: `Mission "${activeTutorialTrack.title}" complete!`,
+      });
+    }
+  }, [activeTutorialTrack, isCurrentMissionComplete, onMissionCompleted, onMissionEvent]);
+
+  const handleRunTruthTable = useCallback(() => {
+    if (!activeTutorialTrack) return;
+    const res = runTruthTableGrader(activeTutorialTrack, project, lang);
+    setTruthTableResult(res);
+    if (res.passed) {
+      onTruthTablePassed?.(activeTutorialTrack.id);
+      onMissionEvent?.({
+        type: 'truth-table-pass',
+        messageAr: `رائع! نجحت الدائرة في جميع حالات جدول الحقيقة (${res.passedCount}/${res.totalCount}).`,
+        messageEn: `All ${res.passedCount}/${res.totalCount} truth-table states passed!`,
+      });
+    } else {
+      onMissionEvent?.({
+        type: 'truth-table-fail',
+        messageAr: res.errorMessage
+          ? res.errorMessage
+          : `نجح ${res.passedCount} من ${res.totalCount} حالات — راجع الصفوف المعلّمة بالأحمر.`,
+        messageEn: res.errorMessage
+          ? res.errorMessage
+          : `${res.passedCount}/${res.totalCount} states passed — check the red rows.`,
+      });
+    }
+  }, [activeTutorialTrack, project, lang, onTruthTablePassed, onMissionEvent]);
+
   const handleStartTutorial = useCallback(
     (trackId: TutorialTrack['id'], resetBoard: boolean) => {
-      const track = TUTORIAL_TRACKS.find((t) => t.id === trackId);
+      const track =
+        dynamicTutorial && trackId === dynamicTutorial.id
+          ? dynamicTutorial
+          : TUTORIAL_TRACKS.find((t) => t.id === trackId);
       if (!track) return;
+      if (dynamicTutorial && trackId !== dynamicTutorial.id) {
+        setDynamicTutorial(null);
+      }
       if (workspaceMode !== '3d' && workspaceMode !== '2d') setWorkspaceMode('3d');
       if (resetBoard) {
         setProject({
@@ -1698,10 +2041,13 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         });
         setTutorialStepIdx(0);
       }
+      setTruthTableResult(null);
+      celebratedMissionRef.current = null;
+      prevStepDoneKeyRef.current = null;
       setActiveTutorialId(trackId);
       setTutorialFocusNonce((n) => n + 1);
     },
-    [workspaceMode]
+    [workspaceMode, dynamicTutorial]
   );
 
   const criticalAlertCount = snapshot.alerts.filter((a) => a.severity === 'error').length;
@@ -1731,11 +2077,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         ['3d', tr(lang, 'buildWorkspace'), Box],
         ['2d', lang === 'ar' ? 'مخطط 2D' : '2D Top', LayoutGrid],
         ['schematic', tr(lang, 'schematicWorkspace'), Workflow],
-        ['kl31001', tr(lang, 'kl31001Workspace'), ToggleRight],
         ['solder', tr(lang, 'solderWorkspace'), Flame],
         ['pcb', tr(lang, 'pcbWorkspace'), CircuitBoard],
-        ['mcad', tr(lang, 'mcadWorkspace'), Printer],
-        ['arena', tr(lang, 'arenaWorkspace'), Cpu],
         ['bom', 'BOM', Table2],
       ] as const,
     [lang]
@@ -1743,21 +2086,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
   const activeModeEntry = workspaceModes.find(([id]) => id === workspaceMode) ?? workspaceModes[0];
   const ActiveModeIcon = activeModeEntry[2];
-  const isOverflowMode = !(['3d', '2d', 'schematic', 'kl31001'] as string[]).includes(workspaceMode);
-  const showCatalogSidebar =
-    workspaceMode !== 'arena' && workspaceMode !== 'mcad' && workspaceMode !== 'kl31001';
-  const showActivityBar =
-    studioProfile.uiStyle !== 'chrome' && studioProfile.workbench?.showActivityBar !== false;
+  const isOverflowMode = !(['3d', '2d', 'schematic'] as string[]).includes(workspaceMode);
+  const showCatalogSidebar = workspaceMode !== 'arena';
+  const showActivityBar = studioProfile.workbench?.showActivityBar !== false;
   const sidebarOnLeft = studioProfile.workbench?.sidebarSide === 'left';
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden studio-inset">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="flex-1 flex flex-col overflow-hidden studio-canvas">
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* ===== VS CODE ACTIVITY BAR (Desktop md+) ===== */}
+        {/* ===== WORKBENCH ACTIVITY BAR (Desktop md+) ===== */}
         {showActivityBar && (
           <aside
             aria-label="Workbench Activity Bar"
-            className="hidden md:flex flex-col items-center justify-between w-11 shrink-0 studio-inset border-e border-[var(--border-subtle)] py-1.5 z-30"
+            className="hidden md:flex flex-col items-center justify-between w-12 shrink-0 studio-surface border-e border-[var(--border-subtle)] py-2 z-30"
           >
             <div className="flex flex-col items-center gap-1 w-full">
               <button
@@ -1768,19 +2109,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 }}
                 title={tr(lang, 'componentLibrary')}
                 aria-label={tr(lang, 'componentLibrary')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                aria-pressed={primaryTab === 'studio' && leftDrawerOpen}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
                   primaryTab === 'studio' && leftDrawerOpen
-                    ? 'text-[var(--accent-primary)]'
-                    : 'opacity-65 hover:opacity-100'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'studio' && leftDrawerOpen && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <Cpu className="w-4.5 h-4.5" />
+                <Cpu className="w-[18px] h-[18px]" />
               </button>
 
               <button
@@ -1791,19 +2127,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 }}
                 title={tr(lang, 'codeBtn')}
                 aria-label={tr(lang, 'codeBtn')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                aria-pressed={Boolean(primaryTab === 'studio' && mcuEditorCompId)}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
                   primaryTab === 'studio' && mcuEditorCompId
-                    ? 'text-[var(--accent-primary)]'
-                    : 'opacity-65 hover:opacity-100'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'studio' && mcuEditorCompId && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <Code2 className="w-4.5 h-4.5" />
+                <Code2 className="w-[18px] h-[18px]" />
               </button>
 
               <button
@@ -1812,21 +2143,16 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                   setPrimaryTab('studio');
                   handleToggleScopeSheet();
                 }}
-                title={tr(lang, 'oscilloscope')}
-                aria-label={tr(lang, 'oscilloscope')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                title={tr(lang, 'scopeSerial')}
+                aria-label={tr(lang, 'scopeSerial')}
+                aria-pressed={primaryTab === 'studio' && scopeSheetOpen}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
                   primaryTab === 'studio' && scopeSheetOpen
-                    ? 'text-[var(--accent-primary)]'
-                    : 'opacity-65 hover:opacity-100'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'studio' && scopeSheetOpen && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <Waves className="w-4.5 h-4.5" />
+                <Waves className="w-[18px] h-[18px]" />
               </button>
 
               <button
@@ -1838,19 +2164,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 }}
                 title={tr(lang, 'instrumentsDock')}
                 aria-label={tr(lang, 'instrumentsDock')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                aria-pressed={primaryTab === 'studio' && bottomLabOpen}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
                   primaryTab === 'studio' && bottomLabOpen
-                    ? 'text-[var(--accent-primary)]'
-                    : 'opacity-65 hover:opacity-100'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'studio' && bottomLabOpen && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <Activity className="w-4.5 h-4.5" />
+                <Activity className="w-[18px] h-[18px]" />
               </button>
 
               <button
@@ -1861,39 +2182,31 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 }}
                 title={tr(lang, 'inspectorMore')}
                 aria-label={tr(lang, 'inspectorMore')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
+                aria-pressed={primaryTab === 'studio' && rightDrawerOpen}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
                   primaryTab === 'studio' && rightDrawerOpen
-                    ? 'text-[var(--accent-primary)]'
-                    : 'opacity-65 hover:opacity-100'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'studio' && rightDrawerOpen && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <PanelRight className="w-4.5 h-4.5" />
+                <PanelRight className="w-[18px] h-[18px]" />
               </button>
 
-              <span className="w-6 h-px bg-[var(--border-subtle)] my-1" />
+              <span className="w-6 h-px bg-[var(--border-subtle)] my-1.5" />
 
               <button
                 type="button"
                 onClick={() => setPrimaryTab('chat')}
                 title={tr(lang, 'chatTab')}
                 aria-label={tr(lang, 'chatTab')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
-                  primaryTab === 'chat' ? 'text-[var(--accent-primary)]' : 'opacity-65 hover:opacity-100'
+                aria-pressed={primaryTab === 'chat'}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
+                  primaryTab === 'chat'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'chat' && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <Bot className="w-4.5 h-4.5" />
+                <Bot className="w-[18px] h-[18px]" />
               </button>
 
               <button
@@ -1901,17 +2214,14 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onClick={() => setPrimaryTab('files')}
                 title={tr(lang, 'filesTab')}
                 aria-label={tr(lang, 'filesTab')}
-                className={`relative w-full h-10 flex items-center justify-center transition-colors ${
-                  primaryTab === 'files' ? 'text-[var(--accent-primary)]' : 'opacity-65 hover:opacity-100'
+                aria-pressed={primaryTab === 'files'}
+                className={`w-9 h-9 studio-ui-radius-sm flex items-center justify-center transition-colors ${
+                  primaryTab === 'files'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
                 }`}
               >
-                {primaryTab === 'files' && (
-                  <span
-                    className="absolute start-0 top-2 bottom-2 w-[2px] rounded-full"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  />
-                )}
-                <FolderCode className="w-4.5 h-4.5" />
+                <FolderCode className="w-[18px] h-[18px]" />
               </button>
             </div>
 
@@ -1921,9 +2231,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onClick={onOpenThemeCustomizer}
                 title={tr(lang, 'studioSettings')}
                 aria-label={tr(lang, 'studioSettings')}
-                className="w-full h-10 flex items-center justify-center opacity-70 hover:opacity-100 hover:text-[var(--accent-primary)] transition-colors"
+                className="w-9 h-9 studio-ui-radius-sm flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors"
               >
-                <Settings className="w-4.5 h-4.5" />
+                <Settings className="w-[18px] h-[18px]" />
               </button>
             </div>
           </aside>
@@ -1932,11 +2242,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           {primaryTab !== 'studio' && (
             <div
-              className={`h-10 shrink-0 studio-surface border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2 ${
+              className={`h-11 shrink-0 studio-surface border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2 ${
                 showActivityBar ? 'md:hidden' : ''
               }`}
             >
-              <nav className="flex items-center gap-1">
+              <nav className="flex items-center gap-0.5 studio-inset border border-[var(--border-subtle)] p-0.5 studio-ui-radius-sm">
                 {(
                   [
                     ['studio', tr(lang, 'studioTab'), Box],
@@ -1950,10 +2260,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                       key={tabId}
                       type="button"
                       onClick={() => setPrimaryTab(tabId)}
-                      className={`h-7 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      className={`h-7 px-2.5 studio-ui-radius-sm flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                         active
-                          ? 'studio-accent-btn'
-                          : 'studio-elevated border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          ? 'studio-elevated text-[var(--text-primary)] font-semibold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1962,7 +2272,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                   );
                 })}
               </nav>
-              <span className="text-[11px] font-mono-tech opacity-65">
+              <span className="text-[11px] font-mono-tech text-[var(--text-muted)]">
                 {project.components.length}P · {project.wires.length}W
               </span>
             </div>
@@ -1975,10 +2285,6 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               protoConfig={protoConfig}
               aiConfig={aiConfig}
               onApplyCircuit={handleApplyAiCircuit}
-              onOpenMcadWithPrompt={() => {
-                setPrimaryTab('studio');
-                setWorkspaceMode('mcad');
-              }}
               onSwitchToStudio={() => setPrimaryTab('studio')}
             />
           ) : primaryTab === 'files' ? (
@@ -1999,550 +2305,838 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             />
           ) : (
             <>
-          {/* ===== UNIFIED 44px CHROME/WIN11/VSCODE WORKBENCH BAR ===== */}
+          {/* ===== UNIFIED 44px WORKBENCH TOOLBAR ===== */}
           <div className="h-11 shrink-0 studio-surface studio-mica-surface border-b border-[var(--border-subtle)] px-2 sm:px-3 flex items-center justify-between gap-2 z-30">
-        {/* LEFT CLUSTER: Edit History + Core Tinkercad Tools */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-          <div className={`flex items-center gap-1 shrink-0 ${showActivityBar ? 'md:hidden' : ''}`}>
-            <button
-              type="button"
-              onClick={() => setPrimaryTab('chat')}
-              title={tr(lang, 'chatTab')}
-              aria-label={tr(lang, 'chatTab')}
-              className="h-8 px-2 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <Bot className="w-3.5 h-3.5 text-cyan-500" />
-              <span className="hidden lg:inline">{tr(lang, 'chatTab')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrimaryTab('files')}
-              title={tr(lang, 'filesTab')}
-              aria-label={tr(lang, 'filesTab')}
-              className="h-8 px-2 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <FolderCode className="w-3.5 h-3.5 text-amber-500" />
-              <span className="hidden lg:inline">{tr(lang, 'filesTab')}</span>
-            </button>
-            <span className="h-5 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-          </div>
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={history.length === 0}
-              title="Undo"
-              aria-label="Undo"
-              className="h-8 w-8 rounded-lg flex items-center justify-center opacity-80 hover:opacity-100 hover:bg-slate-500/15 disabled:opacity-25 shrink-0"
-            >
-              <Undo2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={redoStack.length === 0}
-              title="Redo"
-              aria-label="Redo"
-              className="h-8 w-8 rounded-lg flex items-center justify-center opacity-80 hover:opacity-100 hover:bg-slate-500/15 disabled:opacity-25 shrink-0"
-            >
-              <Redo2 className="w-4 h-4" />
-            </button>
-          </div>
-
-          <span className="h-5 w-px bg-[var(--border-subtle)] mx-0.5 shrink-0" />
-
-          {/* Select + Wire + Color Dot + Rotate + Delete */}
-          <button
-            type="button"
-            onClick={() => { setToolMode('select'); setPendingPlaceType(null); }}
-            title={tr(lang, 'select')}
-            className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-              toolMode === 'select' ? 'studio-accent-btn font-semibold' : 'studio-elevated border border-[var(--border-subtle)]'
-            }`}
-          >
-            <MousePointer2 className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{tr(lang, 'select')}</span>
-          </button>
-
-          <div className="relative flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (toolMode === 'wire') {
-                  const curIdx = WIRE_COLORS.findIndex((c) => c.hex === activeWireColor);
-                  setActiveWireColor(WIRE_COLORS[(curIdx + 1) % WIRE_COLORS.length].hex);
-                } else {
-                  setToolMode('wire');
-                  setPendingPlaceType(null);
-                }
-              }}
-              title={tr(lang, 'wire')}
-              className={`h-8 pl-2 pr-1.5 rounded-l-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
-                toolMode === 'wire'
-                  ? 'studio-accent-btn font-semibold'
-                  : 'studio-elevated border border-r-0 border-[var(--border-subtle)]'
-              }`}
-            >
-              <Cable className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{tr(lang, 'wire')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowColorPicker((v) => !v);
-                setShowToolsMenu(false);
-                setShowViewsMenu(false);
-              }}
-              className="h-8 px-1.5 rounded-r-lg studio-elevated border border-[var(--border-subtle)] flex items-center"
-              aria-label="Wire color"
-              title="Wire color"
-            >
-              <span className="block w-3 h-3 rounded-full border border-white/60" style={{ backgroundColor: activeWireColor }} />
-            </button>
-            {showColorPicker && (
-              <div className="fixed sm:absolute top-24 sm:top-10 left-2 sm:left-0 z-50 w-44 rounded-xl studio-surface border border-[var(--border-subtle)] p-2 shadow-2xl grid grid-cols-5 gap-1.5">
-                {WIRE_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => { setActiveWireColor(c.hex); setToolMode('wire'); setShowColorPicker(false); }}
-                    className={`w-6 h-6 rounded-full border ${activeWireColor === c.hex ? 'border-white scale-110' : 'border-slate-600'}`}
-                    style={{ backgroundColor: c.hex }}
-                  />
-                ))}
+            {/* LEFT CLUSTER: History + Core Editing Tools */}
+            <div className="flex items-center gap-0.5 overflow-x-auto sm:overflow-visible no-scrollbar min-w-0">
+              <div className={`flex items-center gap-0.5 shrink-0 ${showActivityBar ? 'md:hidden' : ''}`}>
+                <button
+                  type="button"
+                  onClick={() => setPrimaryTab('chat')}
+                  title={tr(lang, 'chatTab')}
+                  aria-label={tr(lang, 'chatTab')}
+                  className="h-8 px-2 studio-ui-radius-sm text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">{tr(lang, 'chatTab')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrimaryTab('files')}
+                  title={tr(lang, 'filesTab')}
+                  aria-label={tr(lang, 'filesTab')}
+                  className="h-8 px-2 studio-ui-radius-sm text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <FolderCode className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">{tr(lang, 'filesTab')}</span>
+                </button>
+                <span className="h-4 w-px bg-[var(--border-subtle)] mx-1 shrink-0" />
               </div>
-            )}
-          </div>
 
-          <button
-            type="button"
-            disabled={!selectedComp || COMPONENT_CATALOG[selectedComp.type].placement === 'probe'}
-            onClick={() => selectedComp && handleRotateComponent(selectedComp.id)}
-            title="Rotate (R)"
-            aria-label="Rotate selected component"
-            className="h-8 w-8 rounded-lg studio-elevated border border-[var(--border-subtle)] flex items-center justify-center text-amber-400 disabled:opacity-30 shrink-0"
-          >
-            <RotateCw className="w-3.5 h-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={history.length === 0}
+                title={lang === 'ar' ? 'تراجع' : 'Undo'}
+                aria-label={lang === 'ar' ? 'تراجع' : 'Undo'}
+                className="h-8 w-8 studio-ui-radius-sm flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 disabled:opacity-30 disabled:pointer-events-none shrink-0 transition-colors"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                title={lang === 'ar' ? 'إعادة' : 'Redo'}
+                aria-label={lang === 'ar' ? 'إعادة' : 'Redo'}
+                className="h-8 w-8 studio-ui-radius-sm flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 disabled:opacity-30 disabled:pointer-events-none shrink-0 transition-colors"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedId) {
-                if (project.components.some((c) => c.id === selectedId)) handleDeleteComponent(selectedId);
-                else handleDeleteWire(selectedId);
-              } else {
-                setToolMode((m) => (m === 'delete' ? 'select' : 'delete'));
-              }
-            }}
-            title={tr(lang, 'deleteTool')}
-            aria-label={tr(lang, 'deleteTool')}
-            className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-              toolMode === 'delete'
-                ? 'bg-red-500 text-white'
-                : 'studio-elevated border border-[var(--border-subtle)] hover:text-red-400'
-            }`}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+              <span className="h-4 w-px bg-[var(--border-subtle)] mx-1 shrink-0" />
 
-          {/* Compact Tools & Labs Popover */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowToolsMenu((v) => !v);
-                setShowViewsMenu(false);
-                setShowColorPicker(false);
-              }}
-              className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap border border-[var(--border-subtle)] ${
-                showToolsMenu || showAiBar || toolMode === 'bus' || toolMode === 'label' || toolMode === 'net' || toolMode === 'probe' || currentFlowOverlay
-                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
-                  : 'studio-elevated'
-              }`}
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{tr(lang, 'moreTools')}</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolMode('select');
+                  setPendingPlaceType(null);
+                }}
+                title={tr(lang, 'select')}
+                aria-label={tr(lang, 'select')}
+                aria-pressed={toolMode === 'select'}
+                className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  toolMode === 'select'
+                    ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                }`}
+              >
+                <MousePointer2 className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{tr(lang, 'select')}</span>
+              </button>
 
-            {showToolsMenu && (
-              <div className="fixed sm:absolute top-24 sm:top-10 left-2 sm:left-0 z-50 w-60 rounded-xl studio-surface border border-[var(--border-subtle)] p-2 shadow-2xl space-y-1.5 text-xs">
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => { setToolMode('bus'); setPendingPlaceType(null); setShowToolsMenu(false); }}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${
-                      toolMode === 'bus' ? 'studio-accent-btn font-semibold' : 'studio-elevated'
-                    }`}
-                  >
-                    <GitFork className="w-3.5 h-3.5" /> Bus {busWidth}×
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setToolMode('label'); setShowToolsMenu(false); }}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${
-                      toolMode === 'label' ? 'studio-accent-btn font-semibold' : 'studio-elevated'
-                    }`}
-                  >
-                    <Tag className="w-3.5 h-3.5" /> Net Label
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setToolMode('net'); setShowToolsMenu(false); }}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${
-                      toolMode === 'net' ? 'studio-accent-btn font-semibold' : 'studio-elevated'
-                    }`}
-                  >
-                    <Network className="w-3.5 h-3.5" /> Inspect Net
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setToolMode('probe'); setShowToolsMenu(false); }}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${
-                      toolMode === 'probe' ? 'studio-accent-btn font-semibold' : 'studio-elevated'
-                    }`}
-                  >
-                    <Activity className="w-3.5 h-3.5" /> Logic Probe
-                  </button>
-                </div>
+              <div
+                className={`relative flex items-center shrink-0 studio-ui-radius-sm transition-colors ${
+                  toolMode === 'wire'
+                    ? 'studio-elevated text-[var(--accent-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-slate-500/10'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (toolMode === 'wire') {
+                      const curIdx = WIRE_COLORS.findIndex((c) => c.hex === activeWireColor);
+                      setActiveWireColor(WIRE_COLORS[(curIdx + 1) % WIRE_COLORS.length].hex);
+                    } else {
+                      setToolMode('wire');
+                      setPendingPlaceType(null);
+                    }
+                  }}
+                  title={tr(lang, 'wire')}
+                  aria-label={tr(lang, 'wire')}
+                  aria-pressed={toolMode === 'wire'}
+                  className={`h-8 ps-2 pe-1 text-xs flex items-center gap-1.5 whitespace-nowrap hover:text-[var(--text-primary)] ${
+                    toolMode === 'wire' ? 'font-semibold text-[var(--accent-primary)] hover:text-[var(--accent-primary)]' : 'font-medium'
+                  }`}
+                >
+                  <Cable className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">{tr(lang, 'wire')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowColorPicker((v) => !v);
+                    setShowToolsMenu(false);
+                    setShowViewsMenu(false);
+                  }}
+                  className="h-8 pe-2 ps-1 flex items-center"
+                  aria-label={lang === 'ar' ? 'لون السلك' : 'Wire color'}
+                  title={lang === 'ar' ? 'لون السلك' : 'Wire color'}
+                >
+                  <span
+                    className="block w-3 h-3 rounded-full ring-1 ring-black/25 dark:ring-white/35"
+                    style={{ backgroundColor: activeWireColor }}
+                  />
+                </button>
+                {showColorPicker && (
+                  <div className="fixed sm:absolute top-24 sm:top-10 start-2 sm:start-0 z-50 w-48 studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-2.5 shadow-lg space-y-2.5">
+                    <div className="grid grid-cols-5 gap-2">
+                      {WIRE_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          aria-label={c.hex}
+                          onClick={() => {
+                            setActiveWireColor(c.hex);
+                            setToolMode('wire');
+                            setShowColorPicker(false);
+                          }}
+                          className={`w-6 h-6 rounded-full ring-1 transition-transform ${
+                            activeWireColor === c.hex
+                              ? 'ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-panel)] scale-105'
+                              : 'ring-black/20 dark:ring-white/25 hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAutoWireColor((v) => !v)}
+                      className={`w-full px-2 py-1 rounded-md text-[10.5px] font-medium flex items-center justify-between border transition-colors ${
+                        autoWireColor
+                          ? 'bg-[var(--accent-primary)]/15 border-[var(--accent-primary)]/45 text-[var(--accent-primary)]'
+                          : 'studio-elevated border-[var(--border-subtle)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <span>{lang === 'ar' ? 'تلوين تلقائي VCC/GND' : 'Auto VCC/GND Color'}</span>
+                      <span>{autoWireColor ? 'ON' : 'OFF'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
-                <div className="flex items-center justify-between px-2 py-1 rounded-lg studio-inset text-[11px]">
-                  <span className="opacity-75">Bus Width</span>
-                  <div className="flex gap-1">
-                    {[2, 4, 8].map((w) => (
+              <button
+                type="button"
+                disabled={!selectedComp || COMPONENT_CATALOG[selectedComp.type].placement === 'probe'}
+                onClick={() => selectedComp && handleRotateComponent(selectedComp.id)}
+                title={lang === 'ar' ? 'تدوير (R)' : 'Rotate (R)'}
+                aria-label={lang === 'ar' ? 'تدوير المكون المحدد' : 'Rotate selected component'}
+                className="h-8 w-8 studio-ui-radius-sm flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 disabled:opacity-30 disabled:pointer-events-none shrink-0 transition-colors"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedId) {
+                    if (project.components.some((c) => c.id === selectedId)) handleDeleteComponent(selectedId);
+                    else handleDeleteWire(selectedId);
+                  } else {
+                    setToolMode((m) => (m === 'delete' ? 'select' : 'delete'));
+                  }
+                }}
+                title={tr(lang, 'deleteTool')}
+                aria-label={tr(lang, 'deleteTool')}
+                aria-pressed={toolMode === 'delete'}
+                className={`h-8 w-8 studio-ui-radius-sm flex items-center justify-center shrink-0 transition-colors ${
+                  toolMode === 'delete'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:text-rose-500 hover:bg-slate-500/10'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Tools & Labs Popover */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowToolsMenu((v) => !v);
+                    setShowViewsMenu(false);
+                    setShowColorPicker(false);
+                  }}
+                  aria-expanded={showToolsMenu}
+                  className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    showToolsMenu || showAiBar || toolMode === 'bus' || toolMode === 'label' || toolMode === 'net' || toolMode === 'probe' || currentFlowOverlay
+                      ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">{tr(lang, 'moreTools')}</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+
+                {showToolsMenu && (
+                  <div className="fixed sm:absolute top-24 sm:top-10 start-2 sm:start-0 z-50 w-64 studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-1.5 shadow-lg space-y-1 text-xs">
+                    <div className="grid grid-cols-2 gap-0.5">
                       <button
-                        key={w}
                         type="button"
-                        onClick={() => { setBusWidth(w); setToolMode('bus'); }}
-                        className={`px-1.5 py-0.5 rounded font-mono-tech ${busWidth === w ? 'studio-accent-btn font-semibold' : 'studio-elevated'}`}
+                        onClick={() => {
+                          setToolMode('bus');
+                          setPendingPlaceType(null);
+                          setShowToolsMenu(false);
+                        }}
+                        className={`px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                          toolMode === 'bus'
+                            ? 'studio-accent-btn font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-slate-500/10'
+                        }`}
                       >
-                        {w}×
+                        <GitFork className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? `ناقل ${busWidth}×` : `Bus ${busWidth}×`}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolMode('label');
+                          setShowToolsMenu(false);
+                        }}
+                        className={`px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                          toolMode === 'label'
+                            ? 'studio-accent-btn font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <Tag className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? 'تسمية عقدة' : 'Net Label'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolMode('net');
+                          setShowToolsMenu(false);
+                        }}
+                        className={`px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                          toolMode === 'net'
+                            ? 'studio-accent-btn font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <Network className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? 'فحص الشبكة' : 'Inspect Net'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolMode('probe');
+                          setShowToolsMenu(false);
+                        }}
+                        className={`px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                          toolMode === 'probe'
+                            ? 'studio-accent-btn font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <Activity className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? 'مجس منطقي' : 'Logic Probe'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between px-2 py-1.5 border-t border-[var(--border-subtle)] text-[11px]">
+                      <span className="text-[var(--text-muted)]">{lang === 'ar' ? 'عرض الناقل' : 'Bus width'}</span>
+                      <div className="flex items-center gap-0.5 studio-inset border border-[var(--border-subtle)] p-0.5 studio-ui-radius-sm">
+                        {[2, 4, 8].map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => {
+                              setBusWidth(w);
+                              setToolMode('bus');
+                            }}
+                            className={`px-1.5 py-0.5 studio-ui-radius-sm font-mono-tech text-[11px] transition-colors ${
+                              busWidth === w
+                                ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {w}×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[var(--border-subtle)] pt-1 flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleAutoTidyWires();
+                          setShowToolsMenu(false);
+                        }}
+                        disabled={project.wires.length === 0}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center justify-between text-[var(--text-primary)] hover:bg-slate-500/10 disabled:opacity-40 transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Wand2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                          <span>{lang === 'ar' ? 'ترتيب الأسلاك تلقائياً' : 'Auto-Tidy Wires'}</span>
+                        </span>
+                        <span className="font-mono-tech text-[10.5px] text-[var(--text-muted)]">
+                          {project.wires.length}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCurrentFlowOverlay((c) => !c);
+                          setWireVoltageOverlay((v) => !v);
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center justify-between text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Zap className={`w-3.5 h-3.5 ${currentFlowOverlay ? 'text-emerald-500' : 'text-[var(--text-muted)]'}`} />
+                          <span>{lang === 'ar' ? 'تدفق التيار والجهد' : 'Current & Voltage Flow'}</span>
+                        </span>
+                        <span className={`font-mono-tech text-[10.5px] ${currentFlowOverlay ? 'text-emerald-500 font-semibold' : 'text-[var(--text-muted)]'}`}>
+                          {currentFlowOverlay ? (lang === 'ar' ? 'مفعل' : 'On') : (lang === 'ar' ? 'متوقف' : 'Off')}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHealthModal(true);
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center justify-between text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          {totalAlertCount > 0 ? (
+                            <ShieldAlert className={`w-3.5 h-3.5 ${criticalAlertCount > 0 ? 'text-rose-500' : 'text-amber-500'}`} />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          )}
+                          <span>{lang === 'ar' ? 'فحص سلامة الدارة (ERC)' : 'ERC Health Check'}</span>
+                        </span>
+                        <span
+                          className={`font-mono-tech text-[10.5px] ${
+                            criticalAlertCount > 0
+                              ? 'text-rose-500 font-semibold'
+                              : totalAlertCount > 0
+                              ? 'text-amber-500 font-semibold'
+                              : 'text-emerald-500'
+                          }`}
+                        >
+                          {totalAlertCount > 0 ? totalAlertCount : 'OK'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAiBar((v) => !v);
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 shrink-0 ${showAiBar ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'}`} />
+                        <span>{lang === 'ar' ? 'مُنشئ الدارات بالذكاء الاصطناعي' : 'AI Circuit Builder'}</span>
+                      </button>
+
+                      {onOpenBuilderWithProject && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsMenu(false);
+                            onOpenBuilderWithProject(project);
+                          }}
+                          className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                        >
+                          <Wand2 className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <span>{lang === 'ar' ? 'فتح في مُنشئ الهاردوير' : 'Open in AI Hardware Builder'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="border-t border-[var(--border-subtle)] pt-1 flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTutorialPicker(true);
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>{tr(lang, 'tutorials')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          if (project.components.length === 0) {
+                            setToastMsg(lang === 'ar' ? 'أضف مكونات أولاً لتوليد دليل البناء.' : 'Place components on the board first to generate a step guide.');
+                            return;
+                          }
+                          const generated = generateBreadboardGuideFromProject(project, lang);
+                          setDynamicTutorial(generated);
+                          setActiveTutorialId(generated.id);
+                          setTutorialStepIdx(0);
+                          setTutorialFocusNonce((n) => n + 1);
+                          if (workspaceMode !== '3d' && workspaceMode !== '2d') setWorkspaceMode('3d');
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <ListChecks className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>{tr(lang, 'generateStepGuide')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPerfConverter(true);
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <Workflow className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>{tr(lang, 'convertPerfboard')}</span>
+                      </button>
+                    </div>
+
+                    <div className="border-t border-[var(--border-subtle)] pt-1 flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openSaveProjectDialog();
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <Save className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>{lang === 'ar' ? 'حفظ وتثبيت في مشاريعي' : 'Save & Pin Project'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenThemeCustomizer();
+                          setShowToolsMenu(false);
+                        }}
+                        className="w-full px-2 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-2 text-[var(--text-primary)] hover:bg-slate-500/10 transition-colors text-start"
+                      >
+                        <Sliders className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>{tr(lang, 'studioSettings')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* CENTER CLUSTER: Segmented Workspace Mode Switcher */}
+            <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center studio-inset border border-[var(--border-subtle)] p-0.5 studio-ui-radius-sm shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('3d')}
+                  aria-pressed={workspaceMode === '3d'}
+                  className={`h-7 px-2.5 studio-ui-radius-sm text-xs font-mono-tech transition-colors whitespace-nowrap ${
+                    workspaceMode === '3d'
+                      ? 'studio-elevated text-[var(--text-primary)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  3D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('2d')}
+                  aria-pressed={workspaceMode === '2d'}
+                  className={`h-7 px-2.5 studio-ui-radius-sm text-xs font-mono-tech transition-colors whitespace-nowrap ${
+                    workspaceMode === '2d'
+                      ? 'studio-elevated text-[var(--text-primary)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  2D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('schematic')}
+                  aria-pressed={workspaceMode === 'schematic'}
+                  className={`hidden sm:inline-flex items-center h-7 px-2.5 studio-ui-radius-sm text-xs transition-colors whitespace-nowrap ${
+                    workspaceMode === 'schematic'
+                      ? 'studio-elevated text-[var(--text-primary)] font-semibold'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {tr(lang, 'schematicShort')}
+                </button>
+              </div>
+
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowViewsMenu((v) => !v);
+                    setShowToolsMenu(false);
+                    setShowColorPicker(false);
+                  }}
+                  aria-expanded={showViewsMenu}
+                  className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    isOverflowMode
+                      ? 'studio-elevated text-[var(--accent-primary)] font-semibold border border-[var(--accent-primary)]/40'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                  }`}
+                >
+                  {isOverflowMode ? (
+                    <>
+                      <ActiveModeIcon className="w-3.5 h-3.5" />
+                      <span>{activeModeEntry[1]}</span>
+                    </>
+                  ) : (
+                    <span>{tr(lang, 'viewsMenu')}</span>
+                  )}
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+
+                {showViewsMenu && (
+                  <div className="fixed sm:absolute top-24 sm:top-10 end-2 sm:end-0 z-50 w-52 studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-1.5 shadow-lg space-y-0.5 text-xs">
+                    {workspaceModes.map(([modeId, lbl, Icon]) => (
+                      <button
+                        key={modeId}
+                        type="button"
+                        onClick={() => {
+                          setWorkspaceMode(modeId);
+                          if (modeId === 'solder') setToolMode('solder');
+                          if (modeId === '2d') setRightTab('math');
+                          setShowViewsMenu(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 studio-ui-radius-sm flex items-center gap-2 text-start text-xs font-medium transition-colors ${
+                          workspaceMode === modeId
+                            ? 'studio-accent-btn font-semibold'
+                            : 'text-[var(--text-primary)] hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{lbl}</span>
                       </button>
                     ))}
                   </div>
-                </div>
-
-                <div className="border-t border-[var(--border-subtle)] pt-1.5 grid grid-cols-1 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCurrentFlowOverlay((c) => !c);
-                      setWireVoltageOverlay((v) => !v);
-                      setShowToolsMenu(false);
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium flex items-center justify-between ${
-                      currentFlowOverlay ? 'bg-emerald-500/20 text-emerald-300' : 'studio-elevated'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-emerald-400" /> Current &amp; Voltage Flow</span>
-                    <span className="font-mono-tech text-[10px]">{currentFlowOverlay ? 'ON' : 'OFF'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowAiBar((v) => !v); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5 text-cyan-300"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" /> AI Circuit Builder
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowTutorialPicker(true); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5"
-                  >
-                    <BookOpen className="w-3.5 h-3.5 text-cyan-400" /> {tr(lang, 'tutorials')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowChallenges(true); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5"
-                  >
-                    <Award className="w-3.5 h-3.5 text-amber-400" /> Interactive Labs
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowVisionScanner(true); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5"
-                  >
-                    <Camera className="w-3.5 h-3.5 text-cyan-400" /> {tr(lang, 'scanRealBoard')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowPerfConverter(true); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5 text-emerald-300"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" /> {tr(lang, 'convertPerfboard')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { openSaveProjectDialog(); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5"
-                  >
-                    <Save className="w-3.5 h-3.5 text-emerald-400" /> {lang === 'ar' ? 'حفظ وتثبيت في مشاريعي' : 'Save & Pin Project'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { onOpenThemeCustomizer(); setShowToolsMenu(false); }}
-                    className="w-full px-2.5 py-1.5 rounded-lg studio-elevated text-[11px] font-medium flex items-center gap-1.5"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-amber-400" /> {tr(lang, 'studioSettings')}
-                  </button>
-                </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
 
-        {/* CENTER CLUSTER: Clean Workspace Mode Switcher */}
-        <div className="flex items-center gap-1 shrink-0">
-          <div className="flex items-center rounded-lg studio-inset border border-[var(--border-subtle)] p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('3d')}
-              className={`px-2 py-1 rounded-md text-[11px] font-mono-tech font-bold transition-colors whitespace-nowrap ${
-                workspaceMode === '3d' ? 'studio-accent-btn' : 'opacity-70 hover:opacity-100'
-              }`}
-            >
-              3D
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('2d')}
-              className={`px-2 py-1 rounded-md text-[11px] font-mono-tech font-bold transition-colors whitespace-nowrap ${
-                workspaceMode === '2d' ? 'studio-accent-btn' : 'opacity-70 hover:opacity-100'
-              }`}
-            >
-              2D
-            </button>
-          </div>
+            {/* RIGHT CLUSTER: Simulation Primary CTA + Quiet Utility Controls */}
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenCodeWorkbench}
+                title={tr(lang, 'codeBtn')}
+                aria-label={tr(lang, 'codeBtn')}
+                aria-pressed={Boolean(mcuEditorCompId)}
+                className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  mcuEditorCompId
+                    ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{tr(lang, 'codeBtn')}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setWorkspaceMode('schematic')}
-            className={`hidden sm:flex h-8 px-2 rounded-lg text-[11px] font-medium items-center gap-1 whitespace-nowrap shrink-0 ${
-              workspaceMode === 'schematic'
-                ? 'studio-accent-btn font-semibold'
-                : 'studio-elevated border border-[var(--border-subtle)]'
-            }`}
-          >
-            <Workflow className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{tr(lang, 'schematicWorkspace')}</span>
-            <span className="lg:hidden">ISIS</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWorkspaceMode('kl31001')}
-            className={`hidden md:flex h-8 px-2 rounded-lg text-[11px] font-medium items-center gap-1 whitespace-nowrap shrink-0 ${
-              workspaceMode === 'kl31001'
-                ? 'studio-accent-btn font-semibold'
-                : 'studio-elevated border border-[var(--border-subtle)]'
-            }`}
-          >
-            <ToggleRight className="w-3.5 h-3.5" />
-            <span>KL-31001</span>
-          </button>
-
-          {/* Overflow Mode Picker (Solder / PCB / MCAD / Arena / BOM + all modes on small screens) */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowViewsMenu((v) => !v);
-                setShowToolsMenu(false);
-                setShowColorPicker(false);
-              }}
-              className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap border ${
-                isOverflowMode
-                  ? 'studio-accent-btn border-transparent font-semibold'
-                  : 'studio-elevated border-[var(--border-subtle)]'
-              }`}
-            >
-              {isOverflowMode ? (
-                <>
-                  <ActiveModeIcon className="w-3.5 h-3.5" />
-                  <span>{activeModeEntry[1]}</span>
-                </>
-              ) : (
-                <span>{tr(lang, 'viewsMenu')}</span>
+              {showCatalogSidebar && (
+                <button
+                  type="button"
+                  onClick={handleToggleScopeSheet}
+                  title={tr(lang, 'scopeSerial')}
+                  aria-label={tr(lang, 'scopeSerial')}
+                  aria-pressed={scopeSheetOpen}
+                  className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                    scopeSheetOpen
+                      ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                  }`}
+                >
+                  <Waves className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">{tr(lang, 'scopeSerial')}</span>
+                </button>
               )}
-              <ChevronDown className="w-3 h-3 opacity-75" />
-            </button>
 
-            {showViewsMenu && (
-              <div className="fixed sm:absolute top-24 sm:top-10 right-2 sm:right-0 z-50 w-52 rounded-xl studio-surface border border-[var(--border-subtle)] p-1.5 shadow-2xl space-y-0.5 text-xs">
-                {workspaceModes.map(([modeId, lbl, Icon]) => (
+              <span className="h-4 w-px bg-[var(--border-subtle)] mx-1 shrink-0" />
+
+              <button
+                type="button"
+                onClick={() => setIsRunning((r) => !r)}
+                className={`h-8 px-3 studio-ui-radius-sm flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  isRunning
+                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35 hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/35'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                }`}
+              >
+                {isRunning ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                <span className="hidden md:inline">
+                  {isRunning ? tr(lang, 'stopSimulation') : tr(lang, 'startSimulation')}
+                </span>
+                <span className="hidden sm:inline-flex items-center gap-0.5 font-mono-tech text-[10.5px] opacity-85 tabular-nums">
+                  <Clock className="w-2.5 h-2.5" />
+                  {formatSimClock(simTimeDisplayMs)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStepClockOnce}
+                title={tr(lang, 'stepClock')}
+                aria-label={tr(lang, 'stepClock')}
+                className="hidden sm:inline-flex h-8 w-8 studio-ui-radius-sm items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 shrink-0 transition-colors"
+              >
+                <StepForward className="w-3.5 h-3.5" />
+              </button>
+
+              <span className="hidden sm:block h-4 w-px bg-[var(--border-subtle)] mx-1 shrink-0" />
+
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCheckpoints((v) => !v);
+                    setShowToolsMenu(false);
+                    setShowViewsMenu(false);
+                    setShowColorPicker(false);
+                  }}
+                  title={lang === 'ar' ? 'نقاط الحفظ السريعة' : 'Quick Checkpoints'}
+                  aria-label={lang === 'ar' ? 'نقاط الحفظ السريعة' : 'Quick Checkpoints'}
+                  className={`h-8 w-8 studio-ui-radius-sm flex items-center justify-center relative transition-colors ${
+                    showCheckpoints
+                      ? 'studio-elevated text-[var(--accent-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                  }`}
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  {checkpoints.length > 0 && (
+                    <span className="absolute -top-0.5 -end-0.5 min-w-[13px] h-[13px] px-0.5 rounded-full bg-[var(--accent-primary)] text-slate-950 text-[8.5px] font-bold flex items-center justify-center">
+                      {checkpoints.length}
+                    </span>
+                  )}
+                </button>
+                {showCheckpoints && (
+                  <div className="fixed sm:absolute top-24 sm:top-10 end-2 sm:end-0 z-50 w-64 studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-2.5 shadow-xl space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-primary)]">
+                      <span>{lang === 'ar' ? 'نقاط الحفظ السريعة' : 'Quick Checkpoints'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCheckpoints(false)}
+                        className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={checkpointLabel}
+                        onChange={(e) => setCheckpointLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveCheckpoint();
+                        }}
+                        placeholder={lang === 'ar' ? 'اسم اللقطة...' : 'Snapshot name...'}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-md studio-inset border border-[var(--border-subtle)] text-[11px] outline-none focus:border-[var(--accent-primary)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveCheckpoint}
+                        className="px-2.5 py-1 rounded-md bg-[var(--accent-primary)] text-slate-950 text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        {lang === 'ar' ? 'حفظ' : 'Save'}
+                      </button>
+                    </div>
+                    {checkpoints.length === 0 ? (
+                      <p className="text-[10.5px] text-[var(--text-muted)] py-1">
+                        {lang === 'ar' ? 'احفظ حالة الدائرة قبل أي تعديل للمقارنة أو الرجوع.' : 'Save a snapshot before edits to compare or rollback.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-1 max-h-48 overflow-y-auto">
+                        {checkpoints.map((cp) => {
+                          const dComps = cp.project.components.length - project.components.length;
+                          const dWires = cp.project.wires.length - project.wires.length;
+                          return (
+                            <div
+                              key={cp.id}
+                              className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-md studio-elevated border border-[var(--border-subtle)] text-[11px]"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleRestoreCheckpoint(cp.id)}
+                                className="flex-1 text-start min-w-0 hover:text-[var(--accent-primary)] transition-colors"
+                              >
+                                <div className="font-medium truncate">{cp.label}</div>
+                                <div className="font-mono-tech text-[9.5px] text-[var(--text-muted)]">
+                                  {cp.project.components.length}P ({dComps >= 0 ? `+${dComps}` : dComps}) · {cp.project.wires.length}W ({dWires >= 0 ? `+${dWires}` : dWires})
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCheckpoints((prev) => prev.filter((item) => item.id !== cp.id))}
+                                className="p-1 text-[var(--text-muted)] hover:text-rose-500"
+                                aria-label="Delete checkpoint"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => circuitAudio.setPrefs({ enabled: !audioPrefs.enabled })}
+                title={
+                  lang === 'ar'
+                    ? audioPrefs.enabled ? 'كتم الصوتيات التفاعلية' : 'تفعيل الصوتيات التفاعلية'
+                    : audioPrefs.enabled ? 'Mute interactive audio' : 'Enable interactive audio'
+                }
+                aria-label={audioPrefs.enabled ? 'Mute audio' : 'Unmute audio'}
+                className={`h-8 w-8 studio-ui-radius-sm flex items-center justify-center shrink-0 transition-colors ${
+                  audioPrefs.enabled
+                    ? 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                    : 'text-rose-400 hover:bg-rose-500/10'
+                }`}
+              >
+                {audioPrefs.enabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={openSaveProjectDialog}
+                title={lang === 'ar' ? 'حفظ وتثبيت في مشاريعي (Ctrl+S)' : 'Save & Pin to My Projects (Ctrl+S)'}
+                aria-label={lang === 'ar' ? 'حفظ المشروع' : 'Save Project'}
+                className="h-8 px-2 studio-ui-radius-sm text-xs font-medium text-[var(--text-primary)] hover:bg-slate-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Save className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                <span className="hidden sm:inline">{lang === 'ar' ? 'حفظ' : 'Save'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowShareModal(true)}
+                title={tr(lang, 'shareExport')}
+                aria-label={tr(lang, 'shareExport')}
+                className="h-8 px-2 studio-ui-radius-sm text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{lang === 'ar' ? 'تصدير' : 'Export'}</span>
+              </button>
+
+              {showCatalogSidebar && (
+                <>
                   <button
-                    key={modeId}
                     type="button"
                     onClick={() => {
-                      setWorkspaceMode(modeId);
-                      if (modeId === 'solder') setToolMode('solder');
-                      if (modeId === '2d') {
-                        setRightTab('math');
-                      }
-                      setShowViewsMenu(false);
+                      setScopeSheetOpen(false);
+                      setBottomLabOpen((o) => !o);
                     }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-[11.5px] font-medium transition-colors ${
-                      workspaceMode === modeId ? 'studio-accent-btn font-semibold' : 'hover:bg-slate-500/15'
-                    }`}
+                    title={tr(lang, 'instrumentsDock')}
+                    aria-label={tr(lang, 'instrumentsDock')}
+                    className={`h-8 w-8 studio-ui-radius-sm flex items-center justify-center shrink-0 transition-colors ${
+                      bottomLabOpen
+                        ? 'studio-elevated text-[var(--accent-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                    } ${showActivityBar ? 'md:hidden' : ''}`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{lbl}</span>
+                    <Activity className="w-3.5 h-3.5" />
                   </button>
-                ))}
-              </div>
-            )}
+
+                  <button
+                    type="button"
+                    onClick={() => setRightDrawerOpen((v) => !v)}
+                    title={tr(lang, 'inspectorMore')}
+                    aria-label={tr(lang, 'inspectorMore')}
+                    className={`h-8 w-8 studio-ui-radius-sm flex items-center justify-center shrink-0 transition-colors ${
+                      rightDrawerOpen
+                        ? 'studio-elevated text-[var(--accent-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                    } ${showActivityBar ? 'md:hidden' : ''}`}
+                  >
+                    <PanelRight className="w-3.5 h-3.5" />
+                  </button>
+
+                  {totalAlertCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowHealthModal(true)}
+                      title={lang === 'ar' ? 'فحص سلامة الدارة (ERC)' : 'ERC Health Check'}
+                      className={`h-8 px-2 studio-ui-radius-sm text-xs font-mono-tech font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 hover:bg-slate-500/10 transition-colors ${
+                        criticalAlertCount > 0 ? 'text-rose-500' : 'text-amber-500'
+                      }`}
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>{totalAlertCount}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.innerWidth >= 1024) setLeftDrawerOpen((v) => !v);
+                      else setMobilePartsOpen((v) => !v);
+                    }}
+                    title={tr(lang, 'componentLibrary')}
+                    aria-label={tr(lang, 'componentLibrary')}
+                    className={`h-8 px-2 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      leftDrawerOpen && !showActivityBar
+                        ? 'studio-elevated text-[var(--accent-primary)] font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-slate-500/10'
+                    } ${showActivityBar ? 'lg:hidden' : ''}`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{tr(lang, 'componentLibrary')}</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-        </div>
-
-        {/* RIGHT CLUSTER: Tinkercad Code, Start/Stop Simulation + Timer, Export, Components */}
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleOpenCodeWorkbench}
-            title={tr(lang, 'codeBtn')}
-            className={`h-8 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 border border-[var(--border-subtle)] ${
-              mcuEditorCompId ? 'studio-accent-btn border-transparent' : 'studio-elevated hover:border-cyan-500/50'
-            }`}
-          >
-            <Code2 className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden sm:inline">{tr(lang, 'codeBtn')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsRunning((r) => !r)}
-            className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
-              isRunning
-                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/50 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/50'
-                : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-sm'
-            }`}
-          >
-            {isRunning ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-            <span className="hidden md:inline">
-              {isRunning ? tr(lang, 'stopSimulation') : tr(lang, 'startSimulation')}
-            </span>
-            <span className="hidden sm:inline font-mono-tech text-[10px] opacity-85 tabular-nums flex items-center gap-0.5">
-              <Clock className="w-2.5 h-2.5 inline" />
-              {formatSimClock(simTimeDisplayMs)}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleStepClockOnce}
-            title={tr(lang, 'stepClock')}
-            aria-label={tr(lang, 'stepClock')}
-            className="hidden sm:flex h-8 w-8 rounded-lg studio-elevated border border-[var(--border-subtle)] items-center justify-center shrink-0"
-          >
-            <StepForward className="w-3.5 h-3.5 text-amber-400" />
-          </button>
-
-          <button
-            type="button"
-            onClick={openSaveProjectDialog}
-            title={lang === 'ar' ? 'حفظ وتثبيت في مشاريعي (Ctrl+S)' : 'Save & Pin to My Projects (Ctrl+S)'}
-            aria-label={lang === 'ar' ? 'حفظ المشروع' : 'Save Project'}
-            className="h-8 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/50 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{lang === 'ar' ? 'حفظ' : 'Save'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowShareModal(true)}
-            title={tr(lang, 'shareExport')}
-            aria-label={tr(lang, 'shareExport')}
-            className="h-8 px-2 rounded-lg studio-elevated border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <Share2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-            <span className="hidden xl:inline">Export</span>
-          </button>
-
-          {showCatalogSidebar && (
-            <>
-              <button
-                type="button"
-                onClick={handleToggleScopeSheet}
-                title={tr(lang, 'oscilloscope')}
-                aria-label={tr(lang, 'oscilloscope')}
-                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
-                  scopeSheetOpen
-                    ? 'studio-accent-btn border-transparent'
-                    : 'studio-elevated border-[var(--border-subtle)] hover:border-cyan-500/50'
-                }`}
-              >
-                <Waves className={`w-3.5 h-3.5 ${scopeSheetOpen ? '' : 'text-cyan-400'}`} />
-                <span className="hidden sm:inline">{tr(lang, 'oscilloscope')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setScopeSheetOpen(false);
-                  setBottomLabOpen((o) => !o);
-                }}
-                title={tr(lang, 'instrumentsDock')}
-                aria-label={tr(lang, 'instrumentsDock')}
-                className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
-                  bottomLabOpen
-                    ? 'studio-accent-btn border-transparent font-semibold'
-                    : 'studio-elevated border-[var(--border-subtle)]'
-                } ${showActivityBar ? 'md:hidden' : ''}`}
-              >
-                <Activity className={`w-3.5 h-3.5 ${bottomLabOpen ? '' : 'text-[var(--accent-primary)]'}`} />
-                <span className="hidden xl:inline">{tr(lang, 'instrumentsDock')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setRightDrawerOpen((v) => !v)}
-                title={tr(lang, 'inspectorMore')}
-                aria-label={tr(lang, 'inspectorMore')}
-                className={`h-8 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
-                  rightDrawerOpen
-                    ? 'studio-accent-btn border-transparent font-semibold'
-                    : 'studio-elevated border-[var(--border-subtle)]'
-                } ${showActivityBar ? 'md:hidden' : ''}`}
-              >
-                <PanelRight className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{tr(lang, 'inspectorMore')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowHealthModal(true)}
-                title="ERC Health Check"
-                className={`hidden md:flex h-8 px-2 rounded-lg studio-elevated border border-[var(--border-subtle)] text-[11px] font-mono-tech items-center gap-1 whitespace-nowrap shrink-0 ${
-                  criticalAlertCount > 0 ? 'text-red-500' : totalAlertCount > 0 ? 'text-amber-500' : 'text-emerald-500'
-                }`}
-              >
-                {totalAlertCount > 0 ? <ShieldAlert className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                <span>{totalAlertCount > 0 ? `${totalAlertCount} ERC` : 'ERC'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.innerWidth >= 1024) setLeftDrawerOpen((v) => !v);
-                  else setMobilePartsOpen((v) => !v);
-                }}
-                title={tr(lang, 'componentLibrary')}
-                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors ${
-                  leftDrawerOpen
-                    ? 'lg:studio-accent-btn lg:border-transparent studio-elevated border-[var(--border-subtle)]'
-                    : 'studio-elevated border-[var(--border-subtle)]'
-                }`}
-              >
-                <Cpu className="w-3.5 h-3.5 text-amber-500" />
-                <span className="hidden sm:inline">{tr(lang, 'componentLibrary')}</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
 
       {/* ===== CONTEXTUAL SOLDERING BENCH RIBBON (Solderable Boards ONLY + Holder Clamp + Dual-Side Flip) ===== */}
       {workspaceMode === 'solder' && (
@@ -2672,7 +3266,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               title={
                 lang === 'ar'
                   ? 'إضافة أو إلغاء حامل الذراع الميكانيكي القابل للدوران'
-                  : 'Add or remove rotatable MCAD robotic arm PCB holder'
+                  : 'Add or remove rotatable robotic arm PCB holder'
               }
             >
               {lang === 'ar'
@@ -2717,12 +3311,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 ['joint', 'Iron + Wire (S/W)'],
                 ['bridge', 'Bridge'],
                 ['desolder', 'Pump (D)'],
-                ['wick', 'Copper Wick'],
-                ['hot_air', 'Hot Air SMD'],
-                ['paste_syringe', 'Solder Paste'],
-                ['flux', 'Flux'],
-                ['tweezers', 'Tweezers'],
-                ['cutters', 'Lead Cutters'],
+                ['hot_air', 'Hot Air'],
               ] as const
             ).map(([sub, lbl]) => (
               <button
@@ -2782,15 +3371,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       {/* Share Link / Toast Banner */}
       {openedFromShareLink && (
         <div className="bg-cyan-500/15 border-b border-cyan-500/30 px-4 py-1.5 flex items-center justify-between text-xs text-cyan-200 shrink-0">
-          <span>Viewing shared circuit link · Edit freely or save to My Projects.</span>
+          <span>
+            {lang === 'ar'
+              ? 'تعرض رابط دائرة مشترك · عدّل بحرية أو احفظه في مشاريعي.'
+              : 'Viewing shared circuit link · Edit freely or save to My Projects.'}
+          </span>
           <button type="button" onClick={onDismissShareBanner} className="text-cyan-300 hover:text-white font-semibold">
-            Dismiss
+            {lang === 'ar' ? 'إغلاق' : 'Dismiss'}
           </button>
         </div>
       )}
 
       {toastMsg && (
-        <div className="fixed top-24 right-4 z-50 rounded-xl bg-emerald-500 text-slate-950 px-3.5 py-2 text-xs font-semibold shadow-xl">
+        <div className="fixed top-24 end-4 z-50 rounded-xl bg-emerald-500 text-slate-950 px-3.5 py-2 text-xs font-semibold shadow-xl">
           {toastMsg}
         </div>
       )}
@@ -2804,7 +3397,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             {snapshot.shortCircuit && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-red-600/95 text-white px-3.5 py-1.5 rounded-xl shadow-xl flex items-center gap-2 text-xs font-semibold">
                 <OctagonAlert className="w-4 h-4 shrink-0" />
-                <span>SHORT CIRCUIT DETECTED — Check supply wiring</span>
+                <span>
+                  {lang === 'ar'
+                    ? 'تم اكتشاف قصر في الدائرة — راجع توصيلات الطاقة والأرضي'
+                    : 'SHORT CIRCUIT DETECTED — Check supply wiring'}
+                </span>
               </div>
             )}
 
@@ -2819,8 +3416,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 <div
                   className={`pointer-events-none absolute z-20 ${
                     activeTutorialTrack
-                      ? 'bottom-14 left-2 sm:bottom-auto sm:top-3 sm:right-3'
-                      : 'bottom-14 left-2 sm:bottom-auto sm:top-3 sm:left-3'
+                      ? 'bottom-14 start-2 sm:bottom-auto sm:top-3 sm:end-3'
+                      : 'bottom-14 start-2 sm:bottom-auto sm:top-3 sm:start-3'
                   }`}
                 >
                   <ComponentInspector
@@ -2855,21 +3452,71 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             {/* AI Circuit Bar Floating */}
             <AiCircuitBar
               open={showAiBar}
+              lang={lang}
               protoConfig={protoConfig}
               occupiedHoles={project.components.flatMap((c) => c.pinHoles)}
               onApplyCircuit={handleApplyAiCircuit}
+              onOpenFullBuilder={
+                onOpenBuilderWithPrompt
+                  ? (q) => {
+                      setShowAiBar(false);
+                      onOpenBuilderWithPrompt(q);
+                    }
+                  : undefined
+              }
               onClose={() => setShowAiBar(false)}
             />
 
+            {/* Live Actionable Stress / Error Alert Pill */}
+            {snapshot.alerts.length > 0 && (() => {
+              const topAlert = snapshot.alerts.find((a) => a.severity === 'error') ?? snapshot.alerts[0];
+              const sig = `${topAlert.id}:${topAlert.title}:${topAlert.severity}`;
+              if (dismissedAlertSig === sig) return null;
+              const isErr = topAlert.severity === 'error';
+              return (
+                <div className="pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[min(92vw,440px)] flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-xl backdrop-blur-md text-[11px] transition-all"
+                  style={{
+                    backgroundColor: isErr ? 'rgba(127,29,29,0.88)' : 'rgba(120,53,15,0.88)',
+                    borderColor: isErr ? 'rgba(248,113,113,0.6)' : 'rgba(251,191,36,0.55)',
+                    color: '#F8FAFC',
+                  }}
+                >
+                  <ShieldAlert className={`w-3.5 h-3.5 shrink-0 ${isErr ? 'text-rose-300' : 'text-amber-300'}`} />
+                  <button
+                    type="button"
+                    onClick={() => setShowHealthModal(true)}
+                    className="min-w-0 text-start hover:underline"
+                  >
+                    <span className="font-semibold">{topAlert.title}</span>
+                    {topAlert.detail && (
+                      <span className="opacity-85 ms-1.5 hidden sm:inline">· {topAlert.detail}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAlertSig(sig)}
+                    aria-label="Dismiss alert"
+                    className="p-0.5 rounded hover:bg-white/15 shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })()}
+
             {/* Guided Tutorial Floating Overlay */}
             {activeTutorialTrack && activeTutorialStep && tutorialEval && (
-              <div className="pointer-events-none absolute top-3 left-3 z-20">
+              <div className="pointer-events-none absolute top-3 start-3 z-20">
                 <TutorialOverlay
                   track={activeTutorialTrack}
+                  lang={lang}
                   stepIndex={tutorialStepIdx}
                   step={activeTutorialStep}
                   evaluation={tutorialEval}
                   isSimRunning={isRunning}
+                  truthTableResult={truthTableResult}
+                  missionCompleted={isCurrentMissionComplete}
+                  onRunTruthTable={activeTutorialTrack.truthTable ? handleRunTruthTable : undefined}
                   onPrevStep={() => {
                     setTutorialStepIdx((i) => Math.max(0, i - 1));
                     setTutorialFocusNonce((n) => n + 1);
@@ -2917,14 +3564,18 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                   onStartSimulation={() => setIsRunning(true)}
                   onSwitchTrack={() => setShowTutorialPicker(true)}
                   onResetTutorial={() => handleStartTutorial(activeTutorialTrack.id, true)}
-                  onExit={() => setActiveTutorialId(null)}
+                  onExit={() => {
+                    setActiveTutorialId(null);
+                    setDynamicTutorial(null);
+                    setTruthTableResult(null);
+                  }}
                 />
               </div>
             )}
 
             {/* Probe Floating Readout */}
             {probedHole && (
-              <div className="absolute top-3 right-3 z-20 w-72">
+              <div className="absolute top-3 end-3 z-20 w-72" dir="ltr">
                 <LogicProbePanel
                   probedHole={probedHole}
                   snapshot={snapshot}
@@ -2934,22 +3585,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               </div>
             )}
 
-            {isMcadMounted && (workspaceMode === '3d' || workspaceMode === 'solder') && (
-              <div className="pointer-events-none absolute top-14 left-3 z-20">
-                <div className="pointer-events-auto flex items-center gap-2 rounded-xl studio-surface border border-cyan-500/45 px-3 py-1.5 text-xs text-[var(--text-primary)] shadow-lg">
-                  <span>{lang === 'ar' ? `مركب: ${mcadSpec.nameAr}` : `Mounted: ${mcadSpec.name}`}</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsMcadMounted(false)}
-                    className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-500 font-semibold"
-                  >
-                    {lang === 'ar' ? 'فك التركيب' : 'Unmount'}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {(workspaceMode === '3d' || workspaceMode === 'solder') && (
+              <div dir="ltr" className="w-full h-full">
               <Breadboard3DCanvas
                 dualBoard={boardCount > 1}
                 boardCount={boardCount}
@@ -2985,6 +3622,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 activeNetLabelName={activeNetLabelName}
                 busWidth={busWidth}
                 pendingPlaceType={pendingPlaceType}
+                draggingLibraryType={draggingLibraryType}
                 selectedId={selectedId}
                 probedHole={probedHole}
                 highlightedNetId={highlightedNetId}
@@ -3005,12 +3643,12 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onChangeSolderTempC={setSolderTempC}
                 onToggleBoardStyle={handleToggleBoardStyle}
                 onAutoSolderPins={handleAutoSolderPins}
-                onPlaceComponent={(type, hole) => handlePlaceComponent(type, hole)}
+                onPlaceComponent={(type, hole, extraProps) => handlePlaceComponent(type, hole, extraProps)}
                 onMoveComponent={handleMoveComponent}
                 onUpdateCompProps={handleUpdateCompProps}
                 onDeleteComponent={handleDeleteComponent}
                 onToggleComponentInteraction={handleToggleInteraction}
-                onProbeHole={(holeId) => setProbedHole(holeId)}
+                onProbeHole={handleBoardHoleProbe}
                 onHighlightNet={(netId) => setHighlightedNetId(netId)}
                 onCancelPlace={() => { setPendingPlaceType(null); setToolMode('select'); }}
                 onCursorMove3D={(holeId, x, y, z) => {
@@ -3021,11 +3659,12 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onRegisterPngExporter={handleRegisterPngExporter}
                 tutorialTarget={tutorialTarget}
                 tutorialFocusNonce={tutorialFocusNonce}
-                mountedMcad={isMcadMounted ? mcadSpec : null}
                 boardHolder={workspaceMode === 'solder' && boardHolder}
                 isBoardFlipped={isBoardFlipped}
                 workspaceMode={workspaceMode}
+                lang={lang}
               />
+              </div>
             )}
 
             {workspaceMode === '2d' && (
@@ -3074,7 +3713,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onMoveComponent={handleMoveComponent}
                 onDeleteComponent={handleDeleteComponent}
                 onToggleComponentInteraction={handleToggleInteraction}
-                onProbeHole={setProbedHole}
+                onProbeHole={handleBoardHoleProbe}
                 onHighlightNet={setHighlightedNetId}
                 onCancelPlace={() => { setPendingPlaceType(null); setToolMode('select'); }}
                 onRegisterPngExporter={handleRegisterPngExporter}
@@ -3127,57 +3766,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             )}
 
             {workspaceMode === 'arena' && (
-              <AiArena3DView
+              <UnifiedRoboticsMcadArena
+                initialTab="arena"
+                tabNonce={workspaceModeNonce}
+                lang={lang}
+                isLightMode={isLightColor(studioProfile.customColors.panelBgHex)}
+                accentHex={studioProfile.accentColor}
+                studioTheme={studioProfile.theme}
+                customColors={studioProfile.customColors}
                 project={project}
                 snapshot={snapshot}
                 simRunning={isRunning}
-                lang={lang}
-                studioTheme={studioProfile.theme}
-                customColors={studioProfile.customColors}
                 onUpdateSensorProps={(compId, patch) => handleUpdateCompProps(compId, patch)}
-                onExitArena={() => setWorkspaceMode('3d')}
-              />
-            )}
-
-            {workspaceMode === 'kl31001' && (
-              <Kl31001LabView
-                lang={lang}
-                project={project}
-                snapshot={snapshot}
-                isRunning={isRunning}
-                onToggleRun={() => setIsRunning((r) => !r)}
-                onStepClock={handleStepClockOnce}
-                onToggleCompInteraction={handleToggleInteraction}
-                onLoadPreset={(presetProj) => {
-                  commitProject(() => cloneProject(presetProj));
-                  setToastMsg(lang === 'ar' ? `تم تحميل ${presetProj.name}` : `Loaded ${presetProj.name}`);
-                }}
-              />
-            )}
-
-            {workspaceMode === 'mcad' && (
-              <McadStudioView
-                lang={lang}
-                project={project}
-                snapshot={snapshot}
-                mcadSpec={mcadSpec}
-                isMountedToCircuit={isMcadMounted}
-                studioTheme={studioProfile.theme}
-                customColors={studioProfile.customColors}
-                onChangeMcadSpec={setMcadSpec}
-                onMountToCircuit={() => {
-                  setIsMcadMounted(true);
-                  setWorkspaceMode('3d');
-                  setToastMsg(
-                    lang === 'ar'
-                      ? `تم تركيب "${mcadSpec.nameAr}" على الدائرة 3D!`
-                      : `Mounted "${mcadSpec.name}" onto 3D Circuit!`
-                  );
-                }}
-                onUnmountFromCircuit={() => {
-                  setIsMcadMounted(false);
-                  setToastMsg(lang === 'ar' ? 'تم فك تركيب الهيكل.' : 'Chassis unmounted from circuit.');
-                }}
+                onExitToCircuit={() => setWorkspaceMode('3d')}
               />
             )}
 
@@ -3188,6 +3789,8 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 wires={project.wires}
                 snapshot={snapshot}
                 selectedId={selectedId}
+                pcb={project.pcb}
+                lang={lang}
                 onSelectAndView3D={(id) => {
                   setSelectedId(id);
                   setWorkspaceMode('3d');
@@ -3212,6 +3815,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 onOpenCustomIcCreator={() => setShowCustomIcModal(true)}
                 onOpenSaveModule={() => setShowSaveModuleModal(true)}
                 onSpawnKitBundle={handleSpawnKitBundle}
+                onDragStartComponent={setDraggingLibraryType}
                 onPickComponent={(type) => {
                   setPendingPlaceType(type);
                   setToolMode('place');
@@ -3220,13 +3824,20 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Virtual Oscilloscope Slide-Up Bottom Sheet */}
+          {/* Virtual Oscilloscope & Serial Monitor Slide-Up Bottom Sheet */}
           {showCatalogSidebar && (
             <OscilloscopeBottomSheet
               open={scopeSheetOpen}
-              onClose={() => setScopeSheetOpen(false)}
+              onClose={() => {
+                setScopeSheetOpen(false);
+                setPendingScopePickCh(null);
+              }}
               lang={lang}
+              projectName={project.name}
               samples={scopeSamples}
+              serialLogs={serialLogs}
+              onPushSerialLog={(entry) => setSerialLogs((prev) => [...prev.slice(-99), entry])}
+              onClearSerialLogs={() => setSerialLogs([])}
               components={project.components}
               netLabels={netLabels}
               snapshot={snapshot}
@@ -3243,12 +3854,18 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 else if (target?.type === 'SCOPE_CH2') setScopeVirtualCh2Hole(null);
                 handleDeleteComponent(id);
               }}
+              pickingChannel={pendingScopePickCh}
+              onStartPickOnBoard={(ch) => {
+                setPendingScopePickCh(ch);
+                setToolMode(ch ? 'probe' : 'select');
+              }}
               probedHole={probedHole}
               isPaused={scopePaused}
               onTogglePause={() => setScopePaused((p) => !p)}
               onClearSamples={() => setScopeSamples([])}
               onOpenFullInstruments={() => {
                 setScopeSheetOpen(false);
+                setPendingScopePickCh(null);
                 setBottomLabOpen(true);
               }}
             />
@@ -3279,7 +3896,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         {/* Configurable Left / Right Component Catalog Drawer (Desktop lg+) */}
         {leftDrawerOpen && showCatalogSidebar && (
           <aside
-            className={`hidden lg:flex lg:flex-col lg:w-72 xl:w-80 shrink-0 studio-surface h-full overflow-hidden ${
+            className={`hidden lg:flex lg:flex-col lg:w-64 xl:w-[272px] shrink-0 studio-surface h-full overflow-hidden ${
               sidebarOnLeft
                 ? 'order-1 border-e border-[var(--border-subtle)]'
                 : 'order-3 border-s border-[var(--border-subtle)]'
@@ -3301,6 +3918,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               onOpenCustomIcCreator={() => setShowCustomIcModal(true)}
               onOpenSaveModule={() => setShowSaveModuleModal(true)}
               onSpawnKitBundle={handleSpawnKitBundle}
+              onDragStartComponent={setDraggingLibraryType}
               onPickComponent={(type) => {
                 setPendingPlaceType(type);
                 setToolMode('place');
@@ -3393,43 +4011,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         onClose={() => setShowPerfConverter(false)}
       />
 
-      <PhotoVisionScannerModal
-        open={showVisionScanner}
-        project={project}
-        onApplyReconstructed={(scan) => {
-          commitProject((prev) => ({
-            ...prev,
-            name: 'Scanned Real Board',
-            components: [
-              ...prev.components,
-              ...scan.detectedParts.map((p, idx) => {
-                const compType = (COMPONENT_CATALOG[p.type as ComponentType] ? p.type : 'RESISTOR') as ComponentType;
-                const id = `scan_${Date.now()}_${idx}`;
-                const pinHoles =
-                  computePinHoles(compType, p.anchorHole || '0:C5', { label: p.label }, id, prev.protoConfig, prev.boardStyle) ??
-                  [p.anchorHole || '0:C5'];
-                return { id, type: compType, anchorHole: p.anchorHole || '0:C5', pinHoles, props: { label: p.label } };
-              }),
-            ],
-            wires: [
-              ...prev.wires,
-              ...(scan.detectedWires ?? []).map((w, idx) => ({
-                id: `w_scan_${Date.now()}_${idx}`,
-                fromHole: w.fromHole,
-                toHole: w.toHole,
-                color: w.color || '#EF4444',
-              })),
-            ],
-          }));
-          setToastMsg(`Reconstructed ${scan.detectedParts.length} components from photo!`);
-        }}
-        onClose={() => setShowVisionScanner(false)}
-      />
-
       <ShareExportModal
         open={showShareModal}
         project={project}
         workspaceView={workspaceMode}
+        lang={lang}
         onExportBreadboardPng={handleExportBreadboardPng}
         onGetSceneRoot={() => sceneRootGetterRef.current?.() ?? null}
         onImportProject={(imported) => {
@@ -3478,6 +4064,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       <McuEditorModal
         open={Boolean(mcuEditorComp)}
         comp={mcuEditorComp}
+        project={project}
         serialLogs={serialLogs}
         lang={lang}
         onUpdateProps={handleUpdateCompProps}
@@ -3488,7 +4075,10 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
       <TutorialPickerModal
         open={showTutorialPicker}
+        lang={lang}
         activeTrackId={activeTutorialId}
+        completedMissionIds={progress?.completedMissions}
+        truthTablePassedIds={progress?.truthTablePassed}
         onStartTrack={handleStartTutorial}
         onClose={() => setShowTutorialPicker(false)}
       />

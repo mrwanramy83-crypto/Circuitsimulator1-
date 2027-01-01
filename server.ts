@@ -6,6 +6,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
+import { registerHardwareBuilderRoutes } from './server/hardwareBuilderRoutes.ts';
+import {
+  buildJsonLd,
+  GUIDE_SEO_LIST,
+  PAGE_SEO_MAP,
+  resolvePageSeo,
+  SEO_DEFAULT_IMAGE,
+  type SeoPageId,
+} from './src/data/seoMeta.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -474,247 +483,367 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai-mcad', async (req, res) => {
-    const body = (req.body ?? {}) as {
-      prompt?: string;
-      circuitWidthMm?: number;
-      circuitLengthMm?: number;
-      tallestMm?: number;
-      lang?: 'en' | 'ar';
-    };
+  const arenaWorldCache = new Map<string, unknown>();
+  const ARENA_WORLD_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
+
+  app.post('/api/ai-arena-world', async (req, res) => {
+    const body = (req.body ?? {}) as { prompt?: unknown; lang?: unknown };
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const lang = body.lang === 'ar' ? 'ar' : 'en';
     if (!prompt) {
-      res.status(400).json({ error: 'Please describe the 3D mechanical shell or chassis.' });
+      res.status(400).json({ error: lang === 'ar' ? 'اكتب وصف بيئة الاختبار التي تتخيلها.' : 'Describe the 3D test environment you imagine.' });
       return;
     }
 
-    const fallbackFromPrompt = () => {
-      const q = prompt.toLowerCase();
-      let presetId = 'snap_box';
-      let name = 'Custom Parametric Enclosure';
-      let nameAr = 'صندوق إلكتروني مخصص';
-      let filamentColor = '#06B6D4';
-      if (q.includes('rocket') || q.includes('صاروخ')) {
-        presetId = 'rocket';
-        name = 'Aerospace Telemetry Rocket';
-        nameAr = 'هيكل صاروخ قياس عن بعد';
-        filamentColor = '#EF4444';
-      } else if (q.includes('sub') || q.includes('rov') || q.includes('غواصة')) {
-        presetId = 'rov_sub';
-        name = 'Underwater ROV Submarine';
-        nameAr = 'غواصة ROV استكشافية';
-        filamentColor = '#F59E0B';
-      } else if (q.includes('f1') || q.includes('car') || q.includes('سيارة') || q.includes('فورمولا')) {
-        presetId = 'f1_car';
-        name = 'F1 Telemetry Aero Chassis';
-        nameAr = 'هيكل سيارة سباق F1';
-        filamentColor = '#DC2626';
-      } else if (q.includes('weather') || q.includes('solar') || q.includes('طقس') || q.includes('شمسي')) {
-        presetId = 'weather_station';
-        name = 'Solar Weather Station Mast';
-        nameAr = 'محطة طقس شمسية';
-        filamentColor = '#E2E8F0';
-      } else if (q.includes('drone') || q.includes('quad') || q.includes('درون') || q.includes('مروحية')) {
-        presetId = 'quadcopter_x';
-        name = 'Quadcopter X-Frame';
-        nameAr = 'إطار درون رباعي X-Frame';
-        filamentColor = '#334155';
-      } else if (q.includes('arm') || q.includes('ذراع')) {
-        presetId = 'robot_arm_4dof';
-        name = '4-DOF Robotic Arm';
-        nameAr = 'ذراع روبوتية 4 محاور';
-        filamentColor = '#10B981';
-      } else if (q.includes('rover') || q.includes('robot') || q.includes('عربة') || q.includes('روبوت')) {
-        presetId = 'rover_4wd';
-        name = '4WD Autonomous Rover';
-        nameAr = 'شاسيه روفر 4WD ذاتي القيادة';
-        filamentColor = '#06B6D4';
-      }
-
-      const len = Math.max(115, Math.round((body.circuitLengthMm ?? 95) + 22));
-      const wid = Math.max(90, Math.round((body.circuitWidthMm ?? 65) + 20));
-      const hgt = Math.max(46, Math.round((body.tallestMm ?? 26) + 18));
-
-      return {
-        presetId,
-        name,
-        nameAr,
-        cavityLengthMm: len,
-        cavityWidthMm: wid,
-        cavityHeightMm: hgt,
-        wallThicknessMm: 2.4,
-        filamentMaterial: presetId === 'quadcopter_x' ? 'CARBON_FIBER' : 'PETG',
-        filamentColor,
-        summary:
-          body.lang === 'ar'
-            ? `تم توليد هيكل "${nameAr}" بأبعاد داخلية ${len}×${wid}×${hgt} مم متوافقة مع الدائرة.`
-            : `Synthesized "${name}" (${len}×${wid}×${hgt} mm internal bay) tailored for your active circuit.`,
-      };
-    };
-
-    try {
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.json(fallbackFromPrompt());
-        return;
-      }
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Generate a parametric 3D printable MCAD enclosure/chassis JSON for: "${prompt}". Active circuit dims: L=${body.circuitLengthMm ?? 95}mm, W=${body.circuitWidthMm ?? 65}mm, H=${body.tallestMm ?? 26}mm. Language: ${body.lang === 'ar' ? 'Arabic' : 'English'}.`,
-        config: {
-          systemInstruction:
-            'You are a mechanical CAD engineer. Pick the closest presetId from ["rover_4wd","quadcopter_x","snap_box","robot_arm_4dof","rocket","rov_sub","f1_car","weather_station"], set realistic internal cavityLengthMm (80..280), cavityWidthMm (60..220), cavityHeightMm (32..160), wallThicknessMm (1.6..4.0), filamentMaterial from ["PLA","PETG","ABS","CARBON_FIBER"], hex filamentColor, name, nameAr, and concise 1-sentence summary.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              presetId: { type: Type.STRING },
-              name: { type: Type.STRING },
-              nameAr: { type: Type.STRING },
-              cavityLengthMm: { type: Type.NUMBER },
-              cavityWidthMm: { type: Type.NUMBER },
-              cavityHeightMm: { type: Type.NUMBER },
-              wallThicknessMm: { type: Type.NUMBER },
-              filamentMaterial: { type: Type.STRING },
-              filamentColor: { type: Type.STRING },
-              summary: { type: Type.STRING },
-            },
-            required: ['presetId', 'name', 'nameAr', 'cavityLengthMm', 'cavityWidthMm', 'cavityHeightMm', 'summary'],
-          },
-        },
-      });
-
-      const rawText = response.text;
-      if (!rawText) {
-        res.json(fallbackFromPrompt());
-        return;
-      }
-      res.json(JSON.parse(rawText));
-    } catch (err) {
-      console.warn('[/api/ai-mcad] falling back to parametric engine:', err);
-      res.json(fallbackFromPrompt());
+    const cacheKey = `${lang}:${prompt.toLowerCase().replace(/\s+/g, ' ')}`;
+    if (arenaWorldCache.has(cacheKey)) {
+      res.json(arenaWorldCache.get(cacheKey));
+      return;
     }
-  });
 
-  app.post('/api/ai-ecad-mcad', async (req, res) => {
-    const body = (req.body ?? {}) as {
-      ecadHandoff?: {
-        boardLengthMm?: number;
-        boardWidthMm?: number;
-        tallestPartMm?: number;
-        tallestPartName?: string;
-        powerBudgetW?: number;
-        thermalRisk?: 'low' | 'moderate' | 'high';
-        recommendedPreset?: string;
-        detectedPorts?: Array<{ cutoutType: string; label: string; recommendedFace: string }>;
-        ecadNotesEn?: string;
-        ecadNotesAr?: string;
-      };
-      userNotes?: string;
-      lang?: 'en' | 'ar';
-    };
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          lang === 'ar'
+            ? 'مفتاح Gemini API غير مفعّل على الخادم لتوليد بيئات التخيل بالذكاء الاصطناعي.'
+            : 'GEMINI_API_KEY is not configured on the server for prompt-driven world generation.',
+      });
+      return;
+    }
 
-    const handoff = body.ecadHandoff ?? {};
-    const lang = body.lang === 'ar' ? 'ar' : 'en';
-    const bLen = Math.max(70, Number(handoff.boardLengthMm ?? 120));
-    const bWid = Math.max(50, Number(handoff.boardWidthMm ?? 80));
-    const bTall = Math.max(12, Number(handoff.tallestPartMm ?? 22));
-    const thermal = handoff.thermalRisk ?? 'low';
-    const presetFallback = handoff.recommendedPreset || 'snap_box';
+    const systemInstruction = `You are a 3D Robotics Simulation Environment Architect. Convert the user's imagination prompt (Arabic or English) into a richly detailed, playable, unique procedural 3D test arena JSON specification.
+- Keep the center spawn area near (x:0, z:0, radius 2.2) clear of solid obstacles so the robot spawns cleanly.
+- Populate 14 to 24 creative props placed around x in [-9.5, 9.5], z in [-9.5, 9.5].
+- Use authentic physics: Mars gravity=3.71, Moon=1.62, Earth=9.81, Ice friction=0.2, Sand=0.55, Asphalt=0.92.
+- Choose realistic atmospheric hex colors matching the prompt (skyTopColor, skyHorizonColor, fogColor, sunColor, groundColor, groundSecondaryColor).
+- Respond with title and concise description in ${lang === 'ar' ? 'Arabic' : 'English'}.`;
 
-    const deterministicFallback = () => {
-      const standoffHeightMm = 6.5;
-      const cavityLengthMm = Math.max(110, Math.round(bLen + 18));
-      const cavityWidthMm = Math.max(84, Math.round(bWid + 16));
-      const cavityHeightMm = Math.max(40, Math.round(bTall + standoffHeightMm + 14));
-      const filamentMaterial = thermal === 'high' || presetFallback === 'rover_4wd' ? 'PETG' : 'PLA';
-      const lidType = thermal === 'high' || presetFallback === 'rover_4wd' ? 'screw' : 'hinged';
-      const ventPattern = thermal === 'high' ? 'hex' : thermal === 'moderate' ? 'slots' : 'none';
-      return {
-        presetId: presetFallback,
-        cavityLengthMm,
-        cavityWidthMm,
-        cavityHeightMm,
-        wallThicknessMm: thermal === 'high' ? 2.6 : 2.4,
-        cornerRadiusMm: 5.5,
-        standoffHeightMm,
-        lidType,
-        ventPattern,
-        filamentMaterial,
-        filamentColor: presetFallback === 'rover_4wd' ? '#06B6D4' : '#0EA5E9',
-        rationaleEn: `MCAD AI engineered ${cavityLengthMm}×${cavityWidthMm}×${cavityHeightMm}mm ${filamentMaterial} shell (${lidType} lid, ${ventPattern} vents, ${standoffHeightMm}mm M3 standoffs) from ECAD AI thermal & port spec.`,
-        rationaleAr: `صمّم MCAD AI هيكلاً بأبعاد ${cavityLengthMm}×${cavityWidthMm}×${cavityHeightMm} مم بمادة ${filamentMaterial} (غطاء ${lidType} وتهوية ${ventPattern}) بناءً على مواصفات ECAD AI.`,
-      };
-    };
-
-    try {
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.json(deterministicFallback());
-        return;
-      }
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          `ECAD AI Engineering Handoff Packet:`,
-          `- Board Envelope: ${bLen}×${bWid} mm`,
-          `- Tallest Part: ${handoff.tallestPartName ?? 'Header'} (${bTall} mm)`,
-          `- Thermal Power Budget: ${handoff.powerBudgetW ?? 0.5} W (Risk: ${thermal})`,
-          `- Recommended Preset: ${presetFallback}`,
-          `- Detected External Ports: ${JSON.stringify(handoff.detectedPorts ?? [])}`,
-          body.userNotes ? `- Engineer Note: ${body.userNotes}` : '',
-          `Target Language: ${lang === 'ar' ? 'Arabic' : 'English'}`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        config: {
-          systemInstruction:
-            'You are MCAD AI cooperating with ECAD AI. Given the ECAD electrical footprint, tallest component clearance, thermal dissipation, and external ports, choose optimal enclosure dimensions (>= board+14mm length/width, >= tallest+18mm height), wallThicknessMm (2.0..3.6), cornerRadiusMm (3..12), standoffHeightMm (4..10), lidType ("hinged"|"snap"|"screw"), ventPattern ("none"|"slots"|"hex"), filamentMaterial ("PLA"|"PETG"|"ABS"|"CARBON_FIBER"), filamentColor hex, presetId ("rover_4wd"|"quadcopter_x"|"snap_box"|"robot_arm_4dof"|"rocket"|"rov_sub"|"f1_car"|"weather_station"), and concise rationaleEn & rationaleAr.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
+    const responseFormat = {
+          type: 'text' as const,
+          mime_type: 'application/json' as const,
+          schema: {
+            type: 'object',
             properties: {
-              presetId: { type: Type.STRING },
-              cavityLengthMm: { type: Type.NUMBER },
-              cavityWidthMm: { type: Type.NUMBER },
-              cavityHeightMm: { type: Type.NUMBER },
-              wallThicknessMm: { type: Type.NUMBER },
-              cornerRadiusMm: { type: Type.NUMBER },
-              standoffHeightMm: { type: Type.NUMBER },
-              lidType: { type: Type.STRING },
-              ventPattern: { type: Type.STRING },
-              filamentMaterial: { type: Type.STRING },
-              filamentColor: { type: Type.STRING },
-              rationaleEn: { type: Type.STRING },
-              rationaleAr: { type: Type.STRING },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              terrain: {
+                type: 'string',
+                enum: [
+                  'flat_grid',
+                  'dunes',
+                  'rocky_craters',
+                  'snow_alpine',
+                  'cyber_city',
+                  'industrial_floor',
+                  'lunar',
+                  'forest_hills',
+                ],
+              },
+              terrainHeight: { type: 'number' },
+              terrainFrequency: { type: 'number' },
+              groundColor: { type: 'string' },
+              groundSecondaryColor: { type: 'string' },
+              skyTopColor: { type: 'string' },
+              skyHorizonColor: { type: 'string' },
+              fogColor: { type: 'string' },
+              fogDensity: { type: 'number' },
+              sunColor: { type: 'string' },
+              sunIntensity: { type: 'number' },
+              ambientIntensity: { type: 'number' },
+              gravityMps2: { type: 'number' },
+              friction: { type: 'number' },
+              weather: { type: 'string', enum: ['none', 'dust', 'rain', 'snow', 'sparks'] },
+              starsVisible: { type: 'boolean' },
+              props: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    kind: {
+                      type: 'string',
+                      enum: [
+                        'boulder',
+                        'crater',
+                        'tree_pine',
+                        'building_neon',
+                        'crate',
+                        'ramp',
+                        'arch_gate',
+                        'pillar',
+                        'shelf_rack',
+                        'wall',
+                        'moving_gate',
+                        'water_pool',
+                        'solar_panel',
+                        'flag_post',
+                      ],
+                    },
+                    x: { type: 'number' },
+                    z: { type: 'number' },
+                    scaleX: { type: 'number' },
+                    scaleY: { type: 'number' },
+                    scaleZ: { type: 'number' },
+                    rotYDeg: { type: 'number' },
+                    color: { type: 'string' },
+                    accentColor: { type: 'string' },
+                    moving: { type: 'boolean' },
+                  },
+                  required: ['kind', 'x', 'z', 'scaleX', 'scaleY', 'scaleZ', 'rotYDeg', 'color'],
+                },
+              },
             },
             required: [
-              'presetId',
-              'cavityLengthMm',
-              'cavityWidthMm',
-              'cavityHeightMm',
-              'lidType',
-              'ventPattern',
-              'filamentMaterial',
-              'rationaleEn',
-              'rationaleAr',
+              'title',
+              'description',
+              'terrain',
+              'terrainHeight',
+              'terrainFrequency',
+              'groundColor',
+              'groundSecondaryColor',
+              'skyTopColor',
+              'skyHorizonColor',
+              'fogColor',
+              'fogDensity',
+              'sunColor',
+              'sunIntensity',
+              'ambientIntensity',
+              'gravityMps2',
+              'friction',
+              'weather',
+              'starsVisible',
+              'props',
             ],
           },
-        },
-      });
+        };
 
-      const rawText = response.text;
-      if (!rawText) {
-        res.json(deterministicFallback());
+    let lastErr: unknown = null;
+    for (const modelName of ARENA_WORLD_MODELS) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: modelName,
+          store: false,
+          system_instruction: systemInstruction,
+          input: `Design a custom 3D robotics test world for: "${prompt}"`,
+          response_format: responseFormat,
+        });
+
+        const rawText = interaction.output_text?.trim();
+        if (!rawText) {
+          lastErr = new Error('Empty world specification returned by Gemini.');
+          continue;
+        }
+
+        const cleanColor = (val: unknown, fallback: string): string => {
+          if (typeof val !== 'string') return fallback;
+          const s = val.trim().replace(/^['"`]+|['"`]+$/g, '').trim();
+          const m = s.match(/#([0-9a-f]{6}|[0-9a-f]{3})\b/i);
+          return m ? m[0] : fallback;
+        };
+        const spec = JSON.parse(rawText);
+        if (spec && typeof spec === 'object') {
+          spec.groundColor = cleanColor(spec.groundColor, '#475569');
+          spec.groundSecondaryColor = cleanColor(spec.groundSecondaryColor, '#334155');
+          spec.skyTopColor = cleanColor(spec.skyTopColor, '#0f172a');
+          spec.skyHorizonColor = cleanColor(spec.skyHorizonColor, '#334155');
+          spec.fogColor = cleanColor(spec.fogColor, '#1e293b');
+          spec.sunColor = cleanColor(spec.sunColor, '#ffffff');
+          if (Array.isArray(spec.props)) {
+            spec.props = spec.props.map((p: Record<string, unknown>) => ({
+              ...p,
+              color: cleanColor(p.color, '#64748b'),
+              ...(p.accentColor !== undefined ? { accentColor: cleanColor(p.accentColor, '#38bdf8') } : {}),
+            }));
+          }
+        }
+        if (arenaWorldCache.size >= 40) {
+          const oldest = arenaWorldCache.keys().next().value;
+          if (oldest !== undefined) arenaWorldCache.delete(oldest);
+        }
+        arenaWorldCache.set(cacheKey, spec);
+        res.json(spec);
         return;
+      } catch (err: unknown) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransientOrQuota =
+          /429|503|rate limit|quota|resource_exhausted|high demand|overloaded|not found|unavailable/i.test(msg);
+        console.warn(`[/api/ai-arena-world] model ${modelName} failed (${isTransientOrQuota ? 'retrying next' : 'stopping'}):`, msg);
+        if (!isTransientOrQuota) break;
       }
-      res.json(JSON.parse(rawText));
-    } catch (err) {
-      console.warn('[/api/ai-ecad-mcad] falling back:', err);
-      res.json(deterministicFallback());
     }
+
+    const msg = lastErr instanceof Error ? lastErr.message : 'World generation failed.';
+    const isRateLimited = /429|rate limit|quota|resource_exhausted/i.test(msg);
+    res.status(isRateLimited ? 429 : 502).json({
+      error: isRateLimited
+        ? lang === 'ar'
+          ? 'تم تجاوز حد الطلبات اليومي للباقة المجانية مؤقتاً. يرجى المحاولة لاحقاً أو ترقية مفتاح API.'
+          : 'Free-tier AI rate limit temporarily reached across available models. Please try again later or upgrade your API tier.'
+        : msg,
+    });
+  });
+
+  // === MCAD AI Part Designer: Prompt-to-3D & Multimodal Image-to-3D ===
+  app.post('/api/ai-mcad-part', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      prompt?: unknown;
+      imageBase64?: unknown;
+      imageMimeType?: unknown;
+      lang?: unknown;
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    const rawMime = typeof body.imageMimeType === 'string' ? body.imageMimeType.trim() : 'image/png';
+    const imageMimeType = /^image\/(png|jpeg|jpg|webp|gif)$/i.test(rawMime) ? rawMime : 'image/png';
+    const lang = body.lang === 'ar' ? 'ar' : 'en';
+
+    if (!prompt && !imageBase64) {
+      res.status(400).json({
+        error:
+          lang === 'ar'
+            ? 'اكتب وصف القطعة أو ارفع صورة لها لتحويلها إلى نموذج ثلاثي الأبعاد.'
+            : 'Provide a text description or upload an image of the mechanical part.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          lang === 'ar'
+            ? 'مفتاح Gemini API غير مفعّل على الخادم لتصميم القطع بالذكاء الاصطناعي.'
+            : 'GEMINI_API_KEY is not configured on the server for AI MCAD part generation.',
+      });
+      return;
+    }
+
+    const systemInstruction = `You are a Principal SOLIDWORKS Mechanical CAD Engineer.
+Reconstruct the requested mechanical part (from text prompt and/or uploaded reference photo) as a clean, multi-part parametric 3D primitive assembly ready for Three.js CAD rendering & physics simulation.
+Rules:
+- Keep overall bounding size around 0.5 to 1.8 studio units (center near x=0, z=0, resting cleanly above y=0).
+- Use 3 to 12 crisp mechanical primitives combining shapes: "box", "cylinder", "tube", "sphere", "plate", "ring", "gear".
+- For "plate": size=[width, thickness, depth]. For "cylinder": size=[diameter, height, diameter]. For "tube"/"ring": size=[outerDiameter, height, innerDiameter]. For "gear": size=[outerDiameter, thickness, toothCount]. For "box": size=[width, height, depth].
+- Match real industrial CAD colors (gunmetal #4f555e, brushed steel #a6adb8, anodized black #252a31, brass #c8a24a, etc.) and realistic metalness/roughness.
+- Estimate realistic massKg (0.05 to 8.0) and pick material from ["gunmetal","machined_steel","anodized_black","anodized_silver","brass","carbon_fiber","petg_orange","petg_emerald"].
+- Provide name and concise 1-sentence summary in ${lang === 'ar' ? 'Arabic' : 'English'}.`;
+
+    const inputBlocks: Array<{ type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }> = [];
+    if (imageBase64) {
+      const cleaned = imageBase64.replace(/^data:[^;]+;base64,/, '');
+      inputBlocks.push({
+        type: 'image',
+        mime_type: imageMimeType,
+        data: cleaned,
+      });
+    }
+    inputBlocks.push({
+      type: 'text',
+      text: prompt
+        ? `Design this mechanical CAD part as parametric 3D primitives: "${prompt}".${imageBase64 ? ' Use the uploaded image as the exact structural reference.' : ''}`
+        : 'Analyze the uploaded mechanical part image carefully and reconstruct its 3D silhouette, flanges, holes, cylinders, ribs, gears, and material as parametric 3D primitives.',
+    });
+
+    const responseFormat = {
+      type: 'text' as const,
+      mime_type: 'application/json' as const,
+      schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          summary: { type: 'string' },
+          massKg: { type: 'number' },
+          material: {
+            type: 'string',
+            enum: [
+              'gunmetal',
+              'machined_steel',
+              'anodized_black',
+              'anodized_silver',
+              'brass',
+              'carbon_fiber',
+              'petg_orange',
+              'petg_emerald',
+            ],
+          },
+          color: { type: 'string' },
+          primitives: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                shape: {
+                  type: 'string',
+                  enum: ['box', 'cylinder', 'tube', 'sphere', 'plate', 'ring', 'gear'],
+                },
+                pos: { type: 'array', items: { type: 'number' } },
+                rotDeg: { type: 'array', items: { type: 'number' } },
+                size: { type: 'array', items: { type: 'number' } },
+                color: { type: 'string' },
+                metalness: { type: 'number' },
+                roughness: { type: 'number' },
+              },
+              required: ['shape', 'pos', 'rotDeg', 'size', 'color', 'metalness', 'roughness'],
+            },
+          },
+        },
+        required: ['name', 'summary', 'massKg', 'material', 'color', 'primitives'],
+      },
+    };
+
+    let lastErr: unknown = null;
+    for (const modelName of ARENA_WORLD_MODELS) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: modelName,
+          store: false,
+          system_instruction: systemInstruction,
+          input: imageBase64 ? inputBlocks : inputBlocks[0].type === 'text' ? inputBlocks[0].text : inputBlocks,
+          response_format: responseFormat,
+        });
+
+        const rawText = interaction.output_text?.trim();
+        if (!rawText) {
+          lastErr = new Error('Empty CAD part JSON returned by Gemini.');
+          continue;
+        }
+        const parsed = JSON.parse(rawText);
+        const normHex = (val: unknown, fallback = '#565c66'): string => {
+          if (typeof val !== 'string') return fallback;
+          const clean = val.trim().replace(/^#/, '');
+          return /^[0-9a-fA-F]{6}$/.test(clean) || /^[0-9a-fA-F]{3}$/.test(clean) ? `#${clean}` : fallback;
+        };
+        if (parsed && typeof parsed === 'object') {
+          parsed.color = normHex(parsed.color);
+          if (Array.isArray(parsed.primitives)) {
+            parsed.primitives = parsed.primitives.map((pr: Record<string, unknown>) => ({
+              ...pr,
+              color: normHex(pr.color, parsed.color),
+            }));
+          }
+        }
+        res.json(parsed);
+        return;
+      } catch (err: unknown) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isRetryable =
+          /429|503|rate limit|quota|resource_exhausted|high demand|overloaded|unavailable/i.test(msg);
+        console.warn(`[/api/ai-mcad-part] model ${modelName} failed (${isRetryable ? 'retrying next' : 'stopping'}):`, msg);
+        if (!isRetryable) break;
+      }
+    }
+
+    const msg = lastErr instanceof Error ? lastErr.message : 'AI CAD part generation failed.';
+    const isRateLimited = /429|rate limit|quota|resource_exhausted/i.test(msg);
+    res.status(isRateLimited ? 429 : 502).json({
+      error: isRateLimited
+        ? lang === 'ar'
+          ? 'تم تجاوز حد الطلبات اليومي للباقة المجانية مؤقتاً. يرجى المحاولة لاحقاً.'
+          : 'Free-tier AI rate limit temporarily reached. Please try again later.'
+        : msg,
+    });
   });
 
   app.post('/api/ai-tutor', async (req, res) => {
@@ -777,12 +906,6 @@ async function startServer() {
                 labelAr: 'متحكم Arduino Uno R3 مع كود C++',
                 promptSuffix: ' using Arduino Uno R3 and C++ firmware',
               },
-              {
-                id: 'opt_mcad',
-                labelEn: 'Circuit + 3D Printable MCAD Chassis',
-                labelAr: 'الدائرة مع تصميم هيكل MCAD للطباعة 3D',
-                promptSuffix: ' including a 3D printable MCAD rover or enclosure chassis',
-              },
             ],
           },
         };
@@ -795,17 +918,6 @@ async function startServer() {
               ? 'في قلاب SR ببوابات NOR (74LS02)، يؤدي التوصيل المتقاطع بين المخرجين Q و Q̅ إلى حفظ البت (0 أو 1). عندما يكون S=1 و R=0 يصبح Q=1، وعند S=0 و R=1 يصبح Q=0.'
               : 'In a cross-coupled 74LS02 NOR SR Latch, S=1/R=0 sets Q HIGH, S=0/R=1 resets Q LOW, and S=0/R=0 holds the latched bit. Avoid S=1 & R=1 simultaneously.',
           providerUsed: 'offline',
-        };
-      }
-
-      if (lower.includes('mcad') || lower.includes('stl') || lower.includes('هيكل') || lower.includes('طباعة')) {
-        return {
-          reply:
-            lang === 'ar'
-              ? 'يمكنك تصميم الهيكل في وضع "MCAD 3D & الطباعة" بشكل مستقل عن الدائرة، ثم استخدام "فحص ملاءمة التصميم للدائرة بالذكاء الاصطناعي" لضبط الأبعاد وفتحات USB والحساسات قبل الضغط على "تركيب الهيكل على الدائرة" أو تصدير .STL.'
-              : 'Design your shell inside the isolated "MCAD 3D & Print" workspace, run the AI Fit-Checker to auto-align cavity height and USB/sensor cutouts, then click "Mount Chassis to Circuit" or export a slicer-ready .STL.',
-          providerUsed: 'offline',
-          suggestedMcadPrompt: message,
         };
       }
 
@@ -885,14 +997,12 @@ async function startServer() {
           systemInstruction: `You are CircuitForge 3D Engineering Tutor & Co-Pilot.
 1. Answer clearly in the requested language (Arabic or English).
 2. If the user asks to design/build a vague new system and clarificationChosen=false, you MAY return an "agentQuestion" object ("لدى الوكيل سؤال" / "Agent Question") with 2-4 crisp implementation options so the user guides the build first.
-3. If the user asks for an MCAD shell/enclosure/robot chassis, include "suggestedMcadPrompt".
-4. Keep "reply" concise (2-4 helpful engineering sentences).`,
+3. Keep "reply" concise (2-4 helpful engineering sentences).`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
               reply: { type: Type.STRING },
-              suggestedMcadPrompt: { type: Type.STRING },
               agentQuestion: {
                 type: Type.OBJECT,
                 properties: {
@@ -1205,37 +1315,233 @@ async function startServer() {
     }
   });
 
+  registerHardwareBuilderRoutes(app);
+
   const httpServer = http.createServer(app);
   const hmrEnabled = process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
   if (!hmrEnabled) {
     process.env.DISABLE_HMR = 'true';
   }
 
-  if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        allowedHosts: true,
-        hmr: hmrEnabled,
-        ws: { server: httpServer },
-        watch: hmrEnabled ? {} : null,
-      },
-      legacy: {
-        skipWebSocketTokenCheck: true,
-      },
-      appType: 'spa',
+  const escapeHtmlAttr = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const envUrl = process.env.APP_URL?.trim();
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const proto = rawProto === 'https' ? 'https' : 'http';
+    const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || `localhost:${PORT}`).split(',')[0].trim();
+    const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : `localhost:${PORT}`;
+    return `${proto}://${safeHost}`;
+  };
+
+  const renderSeoHtml = (html: string, req: express.Request): string => {
+    const origin = resolveRequestOrigin(req);
+    const pageParam = typeof req.query.page === 'string' ? req.query.page : 'home';
+    const guideParam = typeof req.query.guide === 'string' ? req.query.guide : null;
+    const langParam = req.query.lang === 'en' ? 'en' : 'ar';
+    const seo = resolvePageSeo(pageParam, guideParam, langParam);
+    const fullUrl = `${origin}${seo.canonicalPath}`;
+    const fullImg = `${origin}${SEO_DEFAULT_IMAGE}`;
+    const jsonLd = JSON.stringify(buildJsonLd(pageParam, guideParam, langParam, origin)).replace(/</g, '\\u003c');
+
+    let out = html
+      .replace(/<html[^>]*>/i, `<html lang="${langParam}" dir="${langParam === 'ar' ? 'rtl' : 'ltr'}" class="dark">`)
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(seo.title)}</title>`)
+      .replace(
+        /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="description" content="${escapeHtmlAttr(seo.description)}" />`
+      )
+      .replace(
+        /<meta\s+name="keywords"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="keywords" content="${escapeHtmlAttr(seo.keywords)}" />`
+      )
+      .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${escapeHtmlAttr(seo.title)}" />`)
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:description" content="${escapeHtmlAttr(seo.description)}" />`
+      )
+      .replace(/<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:image" content="${escapeHtmlAttr(fullImg)}" />`)
+      .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${escapeHtmlAttr(seo.title)}" />`)
+      .replace(
+        /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:description" content="${escapeHtmlAttr(seo.description)}" />`
+      )
+      .replace(/<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:image" content="${escapeHtmlAttr(fullImg)}" />`)
+      .replace(
+        /<script\s+id="maro-jsonld"\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+        `<script id="maro-jsonld" type="application/ld+json">${jsonLd}</script>`
+      );
+
+    if (/<link\s+rel="canonical"/i.test(out)) {
+      out = out.replace(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${escapeHtmlAttr(fullUrl)}" />`);
+    } else {
+      out = out.replace(/<\/head>/i, `    <link rel="canonical" href="${escapeHtmlAttr(fullUrl)}" />\n  </head>`);
+    }
+    if (/<meta\s+property="og:url"/i.test(out)) {
+      out = out.replace(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${escapeHtmlAttr(fullUrl)}" />`);
+    } else {
+      out = out.replace(/<\/head>/i, `    <meta property="og:url" content="${escapeHtmlAttr(fullUrl)}" />\n  </head>`);
+    }
+    return out;
+  };
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /ws/\n\nSitemap: ${origin}/sitemap.xml\n`);
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const today = new Date().toISOString().slice(0, 10);
+    const pageEntries = (Object.keys(PAGE_SEO_MAP) as SeoPageId[]).map((pageId) => {
+      const entry = PAGE_SEO_MAP[pageId];
+      const loc = pageId === 'home' ? `${origin}/` : `${origin}/?page=${encodeURIComponent(pageId)}`;
+      return `  <url>\n    <loc>${escapeHtmlAttr(loc)}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
     });
-    app.use(vite.middlewares);
+    const guideEntries = GUIDE_SEO_LIST.map((g) => {
+      const loc = `${origin}/?page=guides&guide=${encodeURIComponent(g.slug)}`;
+      return `  <url>\n    <loc>${escapeHtmlAttr(loc)}</loc>\n    <lastmod>${g.lastmod}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.85</priority>\n  </url>`;
+    });
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[
+      ...pageEntries,
+      ...guideEntries,
+    ].join('\n')}\n</urlset>\n`;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(xml);
+  });
+
+  if (!IS_PROD) {
+    // Silent kill-switch for any stale dev service worker (no navigate/reload loops)
+    app.get(['/sw.js', '/dev-sw.js', '/registerSW.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(`
+        if (typeof self !== 'undefined' && 'registration' in self) {
+          self.addEventListener('install', function () { self.skipWaiting(); });
+          self.addEventListener('activate', function (e) {
+            e.waitUntil(
+              Promise.all([
+                self.caches ? self.caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return self.caches.delete(k); })); }) : Promise.resolve(),
+                self.registration.unregister()
+              ])
+            );
+          });
+        }
+      `);
+    });
+
+    // Prefer serving the compiled bundle in dev preview so the browser fetches
+    // ~5 bundled files instead of 130+ unbundled modules (prevents proxy "Rate exceeded.")
+    const distDir = path.resolve(__dirname, 'dist');
+    const distIndex = path.join(distDir, 'index.html');
+    const sendSpaIndexSafely = (req: express.Request, res: express.Response, allowWait: boolean) => {
+      const trySend = (retriesLeft: number) => {
+        if (!fs.existsSync(distIndex)) {
+          if (allowWait && retriesLeft > 0) {
+            setTimeout(() => trySend(retriesLeft - 1), 150);
+            return;
+          }
+          res
+            .status(503)
+            .setHeader('Retry-After', '2')
+            .type('html')
+            .send(
+              '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>Rebuilding…</title></head><body style="margin:0;background:#0b0f12;color:#e2e8f0;font-family:sans-serif;display:grid;place-items:center;min-height:100vh"><div>Updating app build…</div></body></html>'
+            );
+          return;
+        }
+        try {
+          const rawHtml = fs.readFileSync(distIndex, 'utf8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.type('html').send(renderSeoHtml(rawHtml, req));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT' && allowWait && retriesLeft > 0 && !res.headersSent) {
+            setTimeout(() => trySend(retriesLeft - 1), 150);
+            return;
+          }
+          if (!res.headersSent) {
+            res.status(503).setHeader('Retry-After', '2').end('Rebuilding bundle, please retry.');
+          }
+        }
+      };
+      trySend(allowWait ? 20 : 0);
+    };
+
+    if (fs.existsSync(distIndex)) {
+      app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+      app.use(
+        express.static(distDir, {
+          index: false,
+          maxAge: '5m',
+          setHeaders: (res, filePath) => {
+            if (/\.(html|webmanifest)$/i.test(filePath) || /(sw|registerSW)\.js$/i.test(filePath)) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            }
+          },
+        })
+      );
+      app.use((req, res, next) => {
+        if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) {
+          next();
+          return;
+        }
+        sendSpaIndexSafely(req, res, true);
+      });
+    } else {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          allowedHosts: true,
+          hmr: hmrEnabled,
+          ws: { server: httpServer },
+          watch: hmrEnabled ? {} : null,
+        },
+        legacy: {
+          skipWebSocketTokenCheck: true,
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    }
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.use((_req, res) => {
-      const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build output not found. Run npm run build first.');
+    const distIndex = path.join(distDir, 'index.html');
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (/\.(html|webmanifest)$/i.test(filePath) || /(sw|registerSW)\.js$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
+    app.use((req, res) => {
+      if (!fs.existsSync(distIndex)) {
+        res.status(503).setHeader('Retry-After', '2').send('Build output not found. Run npm run build first.');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      try {
+        const rawHtml = fs.readFileSync(distIndex, 'utf8');
+        res.type('html').send(renderSeoHtml(rawHtml, req));
+      } catch {
+        if (!res.headersSent) {
+          res.status(503).setHeader('Retry-After', '2').send('Build output updating. Please retry.');
+        }
       }
     });
   }

@@ -12,18 +12,29 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'favicon.ico',
+          'cat-face-icon.png',
+          'cat-face-logo.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
-          name: 'ProtoLab Circuit Studio',
-          short_name: 'ProtoLab',
-          description: 'Interactive 2D/3D Breadboard & Digital Electronics Simulator with Oscilloscope, Logic Probe, and Circuit Challenges.',
-          theme_color: '#0B0F17',
-          background_color: '#0B0F17',
+          name: 'مارو لاب — Maro Lab',
+          short_name: 'مارو لاب',
+          lang: 'ar',
+          dir: 'rtl',
+          description: 'مارو لاب (Maro Lab) — مختبر إلكترونيات وروبوتكس ثلاثي الأبعاد مع أردوينو وESP32 وراسم إشارة ومهام تفاعلية.',
+          theme_color: '#0C0D11',
+          background_color: '#0C0D11',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',
           scope: '/',
+          categories: ['education', 'utilities', 'productivity'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -44,11 +55,50 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'الاستوديو 3D',
+              short_name: 'الاستوديو',
+              url: '/?page=studio',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'مختبر Arduino 3D',
+              short_name: 'Arduino',
+              url: '/?page=virtual-lab',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'سيارة ESP32 في الساحة',
+              short_name: 'Arena',
+              url: '/?page=robotics',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallback: null,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'html-pages-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -80,8 +130,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

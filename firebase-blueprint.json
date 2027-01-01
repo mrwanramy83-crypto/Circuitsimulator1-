@@ -1,0 +1,174 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated student profile isolated to the owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Student display name."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified Google account email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar URL."
+        },
+        "lang": {
+          "type": "string",
+          "enum": ["en", "ar"],
+          "description": "Preferred UI language."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "updatedAt"]
+    },
+    "SavedProject": {
+      "title": "Saved Circuit Project",
+      "description": "Cloud-synced breadboard / PCB circuit project owned by a single student.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable project document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the project owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Project title."
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Project tags."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the project is pinned in My Projects."
+        },
+        "pinnedAt": {
+          "type": "number",
+          "description": "Optional timestamp when pinned."
+        },
+        "componentCount": {
+          "type": "number",
+          "description": "Cached count of placed components."
+        },
+        "wireCount": {
+          "type": "number",
+          "description": "Cached count of wires."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client wall-clock millisecond version for deterministic merge."
+        },
+        "project": {
+          "type": "object",
+          "description": "Native Firestore map storing CircuitProject fields (name, dualBoard, boardCount, mergedBoards, components, wires, etc.)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "title", "tags", "componentCount", "wireCount", "updatedAtMs", "project", "createdAt", "updatedAt"]
+    },
+    "LearningProgress": {
+      "title": "Learning Progress & Streaks",
+      "description": "Cloud-synced interactive mission completions, truth-table passes, badges, and daily streak tracker.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the student."
+        },
+        "completedMissions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "IDs of completed tutorial missions."
+        },
+        "truthTablePassed": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "IDs of missions whose automated truth-table test passed."
+        },
+        "badges": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Unlocked achievement badge IDs."
+        },
+        "currentStreakDays": {
+          "type": "number",
+          "description": "Consecutive active learning days."
+        },
+        "longestStreakDays": {
+          "type": "number",
+          "description": "Best consecutive day streak."
+        },
+        "totalMissionsCompleted": {
+          "type": "number",
+          "description": "Total completed missions count."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Earned learning XP points."
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD local date string of last mission activity."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "completedMissions",
+        "truthTablePassed",
+        "badges",
+        "currentStreakDays",
+        "longestStreakDays",
+        "totalMissionsCompleted",
+        "xp",
+        "lastActiveDate",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile document."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/SavedProject" },
+      "description": "Per-user saved circuit projects."
+    },
+    "/users/{userId}/progress/{docId}": {
+      "schema": { "$ref": "#/entities/LearningProgress" },
+      "description": "Per-user learning progress, badges, and daily streak tracker (docId = 'main')."
+    }
+  }
+}

@@ -4,59 +4,40 @@ import {
   CheckCircle2,
   Cloud,
   Code2,
-  Cpu,
   Download,
   FileCode2,
   FileJson,
-  Settings2,
   Upload,
-  Usb,
   XCircle,
 } from 'lucide-react';
 import { COMPONENT_CATALOG } from '../data/components';
 import { DEFAULT_ARDUINO_SKETCH, validateArduinoSketch } from '../engine/mcuEngine';
-import { WebSerialBridge } from '../engine/webSerialBridge';
 import { CircuitProject } from '../types/circuit';
-import { UniversalAiConfig, UniversalAiProvider } from '../types/aiAdapter';
+import { UniversalAiConfig } from '../types/aiAdapter';
 import { StudioLang } from '../types/studio';
 import { ArduinoCodeEditor, ArduinoCodeEditorHandle } from './ArduinoCodeEditor';
 
 interface FilesHubTabProps {
   lang: StudioLang;
   project: CircuitProject;
-  aiConfig: UniversalAiConfig;
-  onUpdateAiConfig: (next: UniversalAiConfig) => void;
+  aiConfig?: UniversalAiConfig;
+  onUpdateAiConfig?: (next: UniversalAiConfig) => void;
   onUpdateMcuCode: (compId: string, code: string) => void;
   onImportNetlistJson: (proj: CircuitProject) => void;
   onSaveCloudSnapshot: () => void;
 }
 
-type FileEditorMode = 'ino' | 'netlist' | 'platformio' | 'ai_adapter';
+type FileEditorMode = 'ino' | 'netlist' | 'platformio';
 
 export const FilesHubTab: React.FC<FilesHubTabProps> = ({
   lang,
   project,
-  aiConfig,
-  onUpdateAiConfig,
   onUpdateMcuCode,
   onImportNetlistJson,
   onSaveCloudSnapshot,
 }) => {
   const isAr = lang === 'ar';
   const [activeFile, setActiveFile] = useState<FileEditorMode>('ino');
-  const [serialConnected, setSerialConnected] = useState(false);
-  const [serialStatus, setSerialStatus] = useState('USB Serial Ready');
-  const [serialLines, setSerialLines] = useState<string[]>([]);
-  const [bridge] = useState(
-    () =>
-      new WebSerialBridge({
-        onLine: (line) => setSerialLines((prev) => [...prev.slice(-39), line]),
-        onStatus: (conn, info) => {
-          setSerialConnected(conn);
-          setSerialStatus(info);
-        },
-      })
-  );
 
   const mcuComp = useMemo(
     () => project.components.find((c) => COMPONENT_CATALOG[c.type]?.category === 'mcu') ?? null,
@@ -92,13 +73,17 @@ export const FilesHubTab: React.FC<FilesHubTabProps> = ({
         : mcuComp?.type === 'RPI_PICO'
         ? 'pico'
         : 'uno';
-    const platform = mcuComp?.type === 'ESP32' ? 'espressif32' : mcuComp?.type === 'RPI_PICO' ? 'raspberrypi' : 'atmelavr';
-    const framework = mcuComp?.type === 'RPI_PICO' ? 'arduino' : 'arduino';
+    const platform =
+      mcuComp?.type === 'ESP32'
+        ? 'espressif32'
+        : mcuComp?.type === 'RPI_PICO'
+        ? 'raspberrypi'
+        : 'atmelavr';
     return `; CircuitForge 3D Studio — PlatformIO Configuration
 [env:${boardId}]
 platform = ${platform}
 board = ${boardId}
-framework = ${framework}
+framework = arduino
 monitor_speed = 115200
 build_flags = -D CIRCUITFORGE_TARGET=1
 `;
@@ -115,9 +100,15 @@ build_flags = -D CIRCUITFORGE_TARGET=1
     }
     if (mcuComp) {
       onUpdateMcuCode(mcuComp.id, codeDraft);
-      setStatusMsg(isAr ? 'تم فحص الكود وتحديثه في المحاكي بنجاح.' : 'Verified and synced firmware to active MCU.');
+      setStatusMsg(
+        isAr ? 'تم فحص الكود وتحديثه في المحاكي بنجاح.' : 'Verified and synced firmware to active MCU.'
+      );
     } else {
-      setStatusMsg(isAr ? 'أضف Arduino Uno أو ESP32 للدارة لتشغيل الكود.' : 'Place an MCU (Arduino/ESP32) on the board first.');
+      setStatusMsg(
+        isAr
+          ? 'أضف Arduino Uno أو ESP32 للدارة لتشغيل الكود.'
+          : 'Place an MCU (Arduino/ESP32) on the board first.'
+      );
     }
   };
 
@@ -159,15 +150,6 @@ build_flags = -D CIRCUITFORGE_TARGET=1
     URL.revokeObjectURL(url);
   };
 
-  const handleConnectAndUploadUsb = async () => {
-    if (serialConnected) {
-      await bridge.sendCommand(codeDraft.slice(0, 512));
-      setStatusMsg(isAr ? 'تم إرسال الحزمة عبر منفذ USB WebSerial.' : 'Transmitted sketch stream over USB WebSerial.');
-      return;
-    }
-    await bridge.connect(115200);
-  };
-
   return (
     <div className="flex-1 flex flex-col studio-inset overflow-hidden">
       {/* Top Toolbar */}
@@ -178,14 +160,13 @@ build_flags = -D CIRCUITFORGE_TARGET=1
               ['ino', 'sketch.ino (C++)', FileCode2],
               ['netlist', 'netlist.json', FileJson],
               ['platformio', 'platformio.ini', Code2],
-              ['ai_adapter', isAr ? 'محول الذكاء الاصطناعي' : 'Universal AI Adapter', Settings2],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
               onClick={() => setActiveFile(id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap ${
+              className={`px-3 py-1.5 studio-ui-radius-sm text-xs font-medium flex items-center gap-1.5 whitespace-nowrap ${
                 activeFile === id
                   ? 'studio-accent-btn font-semibold'
                   : 'studio-inset border border-[var(--border-subtle)] opacity-85 hover:opacity-100'
@@ -197,37 +178,22 @@ build_flags = -D CIRCUITFORGE_TARGET=1
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void handleConnectAndUploadUsb()}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
-              serialConnected
-                ? 'studio-accent-btn'
-                : 'studio-inset border border-[var(--border-subtle)] text-amber-600 dark:text-amber-400 hover:border-amber-500'
-            }`}
-          >
-            <Usb className="w-3.5 h-3.5" />
-            <span>{serialConnected ? (isAr ? 'رفع عبر USB' : 'USB Upload') : isAr ? 'ربط USB WebSerial' : 'Connect USB'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSaveCloudSnapshot();
-              setStatusMsg(isAr ? 'تمت مزامنة المشروع وحفظه.' : 'Project snapshot synced locally.');
-            }}
-            className="px-3 py-1.5 rounded-lg studio-inset border border-[var(--border-subtle)] text-[var(--accent-primary)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap hover:border-[var(--accent-primary)]"
-          >
-            <Cloud className="w-3.5 h-3.5" />
-            <span>{isAr ? 'مزامنة وحفظ' : 'Sync Project'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onSaveCloudSnapshot();
+            setStatusMsg(isAr ? 'تم حفظ نسخة المشروع محلياً.' : 'Project snapshot saved locally.');
+          }}
+          className="px-3 py-1.5 studio-ui-radius-sm studio-inset border border-[var(--border-subtle)] text-[var(--accent-primary)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap hover:border-[var(--accent-primary)]"
+        >
+          <Cloud className="w-3.5 h-3.5" />
+          <span>{isAr ? 'حفظ المشروع' : 'Save Project'}</span>
+        </button>
       </div>
 
       {statusMsg && (
-        <div className="shrink-0 bg-emerald-500/15 border-b border-emerald-500/30 px-4 py-1.5 text-xs text-emerald-600 dark:text-emerald-200 flex items-center gap-1.5">
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+        <div className="shrink-0 bg-emerald-500/15 border-b border-emerald-500/30 px-4 py-1.5 text-xs text-emerald-700 dark:text-emerald-200 flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <span>{statusMsg}</span>
         </div>
       )}
@@ -254,14 +220,14 @@ build_flags = -D CIRCUITFORGE_TARGET=1
                 <button
                   type="button"
                   onClick={() => downloadText('sketch.ino', codeDraft)}
-                  className="px-2.5 py-1 rounded-md studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
+                  className="px-2.5 py-1 studio-ui-radius-sm studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" /> .INO
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveIno}
-                  className="px-3 py-1 rounded-md studio-accent-btn hover:opacity-90 font-semibold flex items-center gap-1"
+                  className="px-3 py-1 studio-ui-radius-sm studio-accent-btn hover:opacity-90 font-semibold flex items-center gap-1"
                 >
                   <Upload className="w-3 h-3" /> {isAr ? 'فحص وحفظ بالمحاكي' : 'Verify & Sync'}
                 </button>
@@ -275,18 +241,18 @@ build_flags = -D CIRCUITFORGE_TARGET=1
               diagnostics={sketchValidation.diagnostics}
               isPython={sketchValidation.isPython}
               lang={lang}
-              minHeightClass="h-72 sm:h-80"
+              minHeightClass="h-80 sm:h-96"
               onVerify={handleVerifySketch}
             />
 
             {sketchValidation.diagnostics.length > 0 && (
-              <div className="rounded-xl studio-surface border border-[var(--border-subtle)] p-2.5 space-y-1 max-h-28 overflow-y-auto">
+              <div className="studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-2.5 space-y-1 max-h-28 overflow-y-auto">
                 {sketchValidation.diagnostics.map((d, idx) => (
                   <button
                     key={idx}
                     type="button"
                     onClick={() => editorRef.current?.focusLine(d.line)}
-                    className="w-full text-left flex items-center gap-2 px-2 py-1 rounded studio-inset hover:border-[var(--accent-primary)] text-[11px] font-mono-tech"
+                    className="w-full text-start flex items-center gap-2 px-2 py-1 studio-ui-radius-sm studio-inset hover:border-[var(--accent-primary)] text-[11px] font-mono-tech"
                   >
                     {d.severity === 'error' ? (
                       <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
@@ -302,33 +268,63 @@ build_flags = -D CIRCUITFORGE_TARGET=1
               </div>
             )}
 
-            <div className="rounded-xl studio-surface border border-[var(--border-subtle)] p-2.5 font-mono-tech text-[11px]">
-              <div className="opacity-65 mb-1">WebSerial Monitor — {serialStatus}</div>
-              {serialLines.length === 0 ? (
-                <div className="opacity-50">No USB serial stream yet.</div>
-              ) : (
-                serialLines.map((l, i) => <div key={i}>{l}</div>)
-              )}
-            </div>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {isAr
+                ? 'لرفع ملف فيرموير ثنائي حقيقي عبر USB استخدم أداة الحرق في صفحة المُنشئ أو حمّل ملف sketch.ino وارفعه عبر Arduino IDE.'
+                : 'To flash real hardware over USB, use the Firmware Flasher in AI Builder or download sketch.ino for Arduino IDE.'}
+            </p>
           </div>
         )}
 
         {activeFile === 'netlist' && (
           <div className="flex-1 flex flex-col gap-2 min-h-[300px]">
-            <div className="flex items-center justify-between text-xs opacity-75">
-              <span>{project.components.length} components · {project.wires.length} wires</span>
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between text-xs opacity-75 flex-wrap gap-2">
+              <span>
+                {project.components.length} components · {project.wires.length} wires
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <label className="px-2.5 py-1 studio-ui-radius-sm studio-surface border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] flex items-center gap-1 cursor-pointer">
+                  <Upload className="w-3 h-3 text-[var(--accent-primary)]" />
+                  <span>{isAr ? 'فتح ملف .json' : 'Load .json'}</span>
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((txt) => {
+                        try {
+                          const parsed = JSON.parse(txt) as CircuitProject;
+                          if (!Array.isArray(parsed.components) || !Array.isArray(parsed.wires)) {
+                            throw new Error('Invalid layout');
+                          }
+                          setNetlistDraft(txt);
+                          onImportNetlistJson(parsed);
+                          setStatusMsg(
+                            isAr
+                              ? `تم تحميل "${file.name}" إلى لوحة التجارب.`
+                              : `Loaded "${file.name}" onto breadboard.`
+                          );
+                        } catch {
+                          setStatusMsg(isAr ? 'ملف JSON غير صالح.' : 'Invalid circuit JSON file.');
+                        }
+                      });
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => downloadText('netlist.json', netlistDraft)}
-                  className="px-2.5 py-1 rounded-md studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
+                  className="px-2.5 py-1 studio-ui-radius-sm studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" /> Export JSON
                 </button>
                 <button
                   type="button"
                   onClick={handleApplyNetlist}
-                  className="px-3 py-1 rounded-md studio-accent-btn font-semibold"
+                  className="px-3 py-1 studio-ui-radius-sm studio-accent-btn font-semibold"
                 >
                   {isAr ? 'تطبيق Netlist' : 'Apply Netlist'}
                 </button>
@@ -339,7 +335,7 @@ build_flags = -D CIRCUITFORGE_TARGET=1
               onChange={(e) => setNetlistDraft(e.target.value)}
               spellCheck={false}
               dir="ltr"
-              className="flex-1 min-h-[320px] rounded-xl studio-surface border border-[var(--border-subtle)] p-3 font-mono-tech text-xs focus:outline-none focus:border-[var(--accent-primary)] resize-none"
+              className="flex-1 min-h-[320px] studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-3 font-mono-tech text-xs focus:outline-none focus:border-[var(--accent-primary)] resize-none"
             />
           </div>
         )}
@@ -351,108 +347,17 @@ build_flags = -D CIRCUITFORGE_TARGET=1
               <button
                 type="button"
                 onClick={() => downloadText('platformio.ini', platformIoIni)}
-                className="px-2.5 py-1 rounded-md studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
+                className="px-2.5 py-1 studio-ui-radius-sm studio-surface border border-[var(--border-subtle)] flex items-center gap-1"
               >
                 <Download className="w-3 h-3" /> platformio.ini
               </button>
             </div>
             <pre
               dir="ltr"
-              className="rounded-xl studio-surface border border-[var(--border-subtle)] p-3.5 font-mono-tech text-xs overflow-x-auto"
+              className="studio-ui-radius-md studio-surface border border-[var(--border-subtle)] p-3.5 font-mono-tech text-xs overflow-x-auto"
             >
               {platformIoIni}
             </pre>
-          </div>
-        )}
-
-        {activeFile === 'ai_adapter' && (
-          <div className="max-w-2xl rounded-xl studio-surface border border-[var(--border-subtle)] p-4 flex flex-col gap-4">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[var(--accent-primary)]" />
-              <h3 className="text-sm font-bold">
-                {isAr ? 'محول الذكاء الاصطناعي الشامل (Universal AI Adapter)' : 'Universal AI Adapter'}
-              </h3>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {(
-                [
-                  ['gemini', 'Gemini API (Built-in)'],
-                  ['github_models', 'GitHub Models'],
-                  ['groq', 'Groq Cloud'],
-                  ['openrouter', 'OpenRouter'],
-                  ['ollama', 'Ollama Local'],
-                  ['offline', 'Offline Fallback'],
-                ] as Array<[UniversalAiProvider, string]>
-              ).map(([provId, label]) => (
-                <button
-                  key={provId}
-                  type="button"
-                  onClick={() => onUpdateAiConfig({ ...aiConfig, provider: provId })}
-                  className={`p-2.5 rounded-xl border text-xs font-semibold text-start ${
-                    aiConfig.provider === provId
-                      ? 'studio-elevated border-[var(--accent-primary)] text-[var(--accent-primary)]'
-                      : 'studio-inset border-[var(--border-subtle)] opacity-85 hover:opacity-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {aiConfig.provider === 'gemini' && (
-              <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-700 dark:text-emerald-200">
-                {isAr
-                  ? 'محرك Gemini مدمج ويعمل عبر الخادم الآمن مباشرة دون الحاجة لإدخال أي مفتاح.'
-                  : 'Gemini API routes securely through the built-in server proxy — zero client key setup needed.'}
-              </div>
-            )}
-
-            {aiConfig.provider === 'ollama' && (
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="opacity-80">Ollama Endpoint URL</span>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={aiConfig.customEndpoint || 'http://localhost:11434/v1/chat/completions'}
-                  onChange={(e) => onUpdateAiConfig({ ...aiConfig, customEndpoint: e.target.value })}
-                  className="rounded-lg studio-inset border border-[var(--border-subtle)] px-3 py-2 font-mono-tech text-xs"
-                />
-              </label>
-            )}
-
-            {(aiConfig.provider === 'github_models' ||
-              aiConfig.provider === 'groq' ||
-              aiConfig.provider === 'openrouter' ||
-              aiConfig.provider === 'ollama') && (
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="opacity-80">Model Identifier</span>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={aiConfig.modelName}
-                  onChange={(e) => onUpdateAiConfig({ ...aiConfig, modelName: e.target.value })}
-                  placeholder={aiConfig.provider === 'ollama' ? 'llama3.1' : 'gpt-4o-mini'}
-                  className="rounded-lg studio-inset border border-[var(--border-subtle)] px-3 py-2 font-mono-tech text-xs"
-                />
-              </label>
-            )}
-
-            {(aiConfig.provider === 'github_models' ||
-              aiConfig.provider === 'groq' ||
-              aiConfig.provider === 'openrouter') && (
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="opacity-80">External Provider Token (Optional)</span>
-                <input
-                  type="password"
-                  dir="ltr"
-                  value={aiConfig.externalToken ?? ''}
-                  onChange={(e) => onUpdateAiConfig({ ...aiConfig, externalToken: e.target.value })}
-                  placeholder="Bearer token..."
-                  className="rounded-lg studio-inset border border-[var(--border-subtle)] px-3 py-2 font-mono-tech text-xs"
-                />
-              </label>
-            )}
           </div>
         )}
       </div>

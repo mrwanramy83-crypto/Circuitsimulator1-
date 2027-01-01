@@ -381,12 +381,7 @@ export type SolderSubMode =
   | 'joint'
   | 'bridge'
   | 'desolder'
-  | 'wick'
-  | 'flux'
-  | 'cutters'
   | 'track_cut'
-  | 'paste_syringe'
-  | 'tweezers'
   | 'hot_air';
 
 export interface SolderJoint {

@@ -618,6 +618,7 @@ export function findNearestHole(
   components: BreadboardComponent[] = [],
   options?: { mergedBoards?: boolean; protoConfig?: ProtoBoardConfig; boardStyle?: BoardStyle }
 ): string | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   let bestId: string | null = null;
   let bestDistSq = maxDist * maxDist;
 
@@ -870,6 +871,10 @@ export function computePinHoles(
     if (sector === 3 || sector === 4) return [base[3], base[2], base[1], base[0]];
     if (sector >= 5) return [base[2], base[0], base[3], base[1]];
     return base;
+  }
+
+  if (catalog.pinCount >= 3 && catalog.pinCount <= 8) {
+    return buildSilPins(catalog.pinCount);
   }
 
   const defaultSpan =

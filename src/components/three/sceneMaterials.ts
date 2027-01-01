@@ -7,6 +7,31 @@ import {
 } from '../../engine/breadboard';
 import { ComponentType, ProtoPadPlating, ProtoSubstrateColor } from '../../types/circuit';
 import { StudioTheme } from '../../types/studio';
+import { SHARED_MAT_SURFACES } from './sharedPbrLibrary';
+import {
+  createBrushedSteelBumpTexture,
+  createContactShadowTexture as createCarContactShadowTexture,
+  createEsp32TopTexture,
+  createHcSr04Texture,
+  createL9110sTexture,
+} from '../robotCarLab/robotTextures';
+import {
+  createServoLabelTexture,
+  createUnoBumpTexture,
+  createUnoTopTexture,
+} from '../virtualLab/unoTextures';
+export { SHARED_PBR_SPECS } from './sharedPbrLibrary';
+
+export interface CarGradeTexturePack {
+  brushedSteelBump: THREE.CanvasTexture;
+  esp32Top: THREE.CanvasTexture;
+  unoTop: THREE.CanvasTexture;
+  unoBump: THREE.CanvasTexture;
+  hcsr04Face: THREE.CanvasTexture;
+  l9110sTop: THREE.CanvasTexture;
+  servoLabel: THREE.CanvasTexture;
+  contactShadow: THREE.CanvasTexture;
+}
 
 export interface ProceduralTextureCache {
   maxAnisotropy: number;
@@ -19,6 +44,7 @@ export interface ProceduralTextureCache {
   elecCapTex: THREE.CanvasTexture | null;
   contactShadowTex: THREE.CanvasTexture | null;
   batteryTex: THREE.CanvasTexture | null;
+  carGradePack: CarGradeTexturePack | null;
 }
 
 export function createTextureCache(maxAnisotropy: number): ProceduralTextureCache {
@@ -33,7 +59,26 @@ export function createTextureCache(maxAnisotropy: number): ProceduralTextureCach
     elecCapTex: null,
     contactShadowTex: null,
     batteryTex: null,
+    carGradePack: null,
   };
+}
+
+/** Lazily creates the exact high-craft PBR texture pack used by the ESP32 Robot Car & Uno Lab. */
+export function getCarGradeTextures(cache: ProceduralTextureCache): CarGradeTexturePack {
+  if (cache.carGradePack) return cache.carGradePack;
+  const aniso = Math.max(4, cache.maxAnisotropy);
+  const pack: CarGradeTexturePack = {
+    brushedSteelBump: createBrushedSteelBumpTexture(aniso),
+    esp32Top: createEsp32TopTexture(aniso),
+    unoTop: createUnoTopTexture(aniso),
+    unoBump: createUnoBumpTexture(aniso),
+    hcsr04Face: createHcSr04Texture(aniso),
+    l9110sTop: createL9110sTexture(aniso),
+    servoLabel: createServoLabelTexture(aniso),
+    contactShadow: createCarContactShadowTexture(),
+  };
+  cache.carGradePack = pack;
+  return pack;
 }
 
 export const SUBSTRATE_HEX: Record<ProtoSubstrateColor, string> = {
@@ -83,11 +128,10 @@ function hexLuminance(hex: string): number {
 
 export function getEsdMatTexture(
   cache: ProceduralTextureCache,
-  theme: StudioTheme = 'dark-lab',
+  theme: StudioTheme = 'maro-cat',
   viewportBgHex?: string
 ): THREE.CanvasTexture {
-  const isLightTheme =
-    theme === 'light-schematic' || (viewportBgHex ? hexLuminance(viewportBgHex) > 0.56 : false);
+  const isLightTheme = viewportBgHex ? hexLuminance(viewportBgHex) > 0.56 : false;
   const key = `${theme}:${viewportBgHex ?? 'default'}:${isLightTheme ? 'L' : 'D'}`;
   const existing = cache.matGridTex.get(key);
   if (existing) return existing;
@@ -99,10 +143,8 @@ export function getEsdMatTexture(
   const ctx = canvas.getContext('2d')!;
 
   ctx.fillStyle = isLightTheme
-    ? viewportBgHex || '#EDF1F6'
-    : theme === 'high-contrast'
-    ? '#09090B'
-    : '#182230';
+    ? viewportBgHex || SHARED_MAT_SURFACES.lightWorkbench
+    : SHARED_MAT_SURFACES.darkWorkbench;
   ctx.fillRect(0, 0, size, size);
 
   ctx.strokeStyle = isLightTheme
@@ -891,4 +933,15 @@ export function disposeTextureCache(cache: ProceduralTextureCache) {
   cache.contactShadowTex = null;
   cache.batteryTex?.dispose();
   cache.batteryTex = null;
+  if (cache.carGradePack) {
+    cache.carGradePack.brushedSteelBump.dispose();
+    cache.carGradePack.esp32Top.dispose();
+    cache.carGradePack.unoTop.dispose();
+    cache.carGradePack.unoBump.dispose();
+    cache.carGradePack.hcsr04Face.dispose();
+    cache.carGradePack.l9110sTop.dispose();
+    cache.carGradePack.servoLabel.dispose();
+    cache.carGradePack.contactShadow.dispose();
+    cache.carGradePack = null;
+  }
 }

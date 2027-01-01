@@ -48,6 +48,15 @@ import {
 } from '../engine/arduinoWorldEngine';
 import { CircuitProject, SimulationSnapshot } from '../types/circuit';
 import { ColorThemeConfig, StudioTheme } from '../types/studio';
+import {
+  createBoxBumpTexture,
+  createBoxTexture,
+  createContactShadowTexture,
+  createGreenArenaTexture,
+  createWoodBumpTexture,
+  createWoodRailTexture,
+} from './robotCarLab/robotTextures';
+import { buildRobotCar3D, detectSoftwareGl } from './robotics/buildRobotCar3D';
 
 interface AiArena3DViewProps {
   project: CircuitProject;
@@ -121,13 +130,13 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
   const simRunningRef = useRef(simRunning);
   simRunningRef.current = simRunning;
 
+  void studioTheme;
   const isLightTheme =
-    studioTheme === 'light-schematic' ||
-    (typeof document !== 'undefined' && document.documentElement.dataset.themeMode === 'light');
-  const viewportBgHex = customColors?.viewportBgHex ?? (isLightTheme ? '#DBE5F1' : '#0B1220');
-  const gridLineHex = customColors?.gridLineHex ?? (isLightTheme ? '#94A3B8' : '#334155');
-  const accentHex = customColors?.accentHex ?? '#38BDF8';
-  const panelBgHex = customColors?.panelBgHex ?? (isLightTheme ? '#FFFFFF' : '#1E293B');
+    typeof document !== 'undefined' && document.documentElement.dataset.themeMode === 'light';
+  const viewportBgHex = customColors?.viewportBgHex ?? (isLightTheme ? '#DBE5F1' : '#090B0F');
+  const gridLineHex = customColors?.gridLineHex ?? (isLightTheme ? '#94A3B8' : '#1B3B44');
+  const accentHex = customColors?.accentHex ?? '#1FD2E7';
+  const panelBgHex = customColors?.panelBgHex ?? (isLightTheme ? '#FFFFFF' : '#12181D');
 
   const themeRef = useRef({ isLightTheme, viewportBgHex, gridLineHex, accentHex, panelBgHex });
   themeRef.current = { isLightTheme, viewportBgHex, gridLineHex, accentHex, panelBgHex };
@@ -248,54 +257,119 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
     camera.position.set(4.6, 4.4, 5.4);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
-    renderer.shadowMap.enabled = true;
+    const isSoftwareGl = detectSoftwareGl(renderer);
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.04;
+    renderer.setSize(width, height);
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
+
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+    scene.fog = new THREE.Fog(themeRef.current.viewportBgHex, 20, 48);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.5;
+    scene.environmentIntensity = 0.62;
     pmrem.dispose();
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI * 0.47;
     controls.target.set(0, 0.25, 0);
 
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.9);
-    const sun = new THREE.DirectionalLight(0xfffcf5, 1.35);
-    sun.position.set(6, 12, 5);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    scene.add(hemi, sun);
+    // Warm/cool studio 3-point lighting matching RobotCarLab
+    const hemi = new THREE.HemisphereLight('#FFFDF7', '#B7C9BE', 0.92);
+    const sun = new THREE.DirectionalLight('#FFF6E5', 1.55);
+    sun.position.set(7.5, 13.5, 8.0);
+    if (!isSoftwareGl) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 36;
+      const s = 9.5;
+      sun.shadow.camera.left = -s;
+      sun.shadow.camera.right = s;
+      sun.shadow.camera.top = s;
+      sun.shadow.camera.bottom = -s;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.025;
+    }
+    const rimFill = new THREE.DirectionalLight('#D9EFE6', 0.45);
+    rimFill.position.set(-8.0, 5.5, -7.0);
+    scene.add(hemi, sun, rimFill);
 
-    // Arena Floor & Perimeter Walls
-    const floorGeo = new THREE.PlaneGeometry(10.2, 10.2);
-    floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88, metalness: 0.06 });
+    // Procedural workbench textures from RobotCarLab
+    const arenaTex = createGreenArenaTexture(maxAniso);
+    const woodTex = createWoodRailTexture(maxAniso);
+    const woodBump = createWoodBumpTexture(maxAniso);
+    const boxBump = createBoxBumpTexture(maxAniso);
+    const shadowTex = createContactShadowTexture();
+
+    // Extended surrounding table plane underneath the cutting mat
+    const outerFloorGeo = new THREE.PlaneGeometry(42, 42);
+    outerFloorGeo.rotateX(-Math.PI / 2);
+    const outerFloorMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.96, metalness: 0 });
+    const outerFloor = new THREE.Mesh(outerFloorGeo, outerFloorMat);
+    outerFloor.position.y = -0.08;
+    outerFloor.receiveShadow = !isSoftwareGl;
+    scene.add(outerFloor);
+
+    // Arena Floor — Green Self-Healing Cutting Mat
+    const floorGeo = new THREE.BoxGeometry(10.2, 0.1, 10.2);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: arenaTex,
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.02,
+    });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.receiveShadow = true;
+    floorMesh.position.y = -0.05;
+    floorMesh.receiveShadow = !isSoftwareGl;
     scene.add(floorMesh);
 
     const grid = new THREE.GridHelper(10, 20, themeRef.current.accentHex, themeRef.current.gridLineHex);
     grid.position.y = 0.004;
+    if (Array.isArray(grid.material)) {
+      grid.material.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.22;
+      });
+    } else {
+      grid.material.transparent = true;
+      grid.material.opacity = 0.22;
+    }
     gridRef.current = grid;
     scene.add(grid);
 
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65, metalness: 0.2 });
-    const wallNSGeo = new THREE.BoxGeometry(10.2, 0.32, 0.14);
-    const wallEWGeo = new THREE.BoxGeometry(0.14, 0.32, 10.2);
+    // Beechwood Perimeter Frame Rails with wood grain bump relief
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      bumpMap: woodBump,
+      bumpScale: 0.025,
+      color: 0xffffff,
+      roughness: 0.68,
+      metalness: 0.03,
+    });
+    const wallNSGeo = new THREE.BoxGeometry(10.56, 0.42, 0.22);
+    const wallEWGeo = new THREE.BoxGeometry(0.22, 0.42, 10.2);
     const wN = new THREE.Mesh(wallNSGeo, wallMat);
-    wN.position.set(0, 0.16, -5.05);
+    wN.position.set(0, 0.21, -5.19);
     const wS = new THREE.Mesh(wallNSGeo, wallMat);
-    wS.position.set(0, 0.16, 5.05);
+    wS.position.set(0, 0.21, 5.19);
     const wW = new THREE.Mesh(wallEWGeo, wallMat);
-    wW.position.set(-5.05, 0.16, 0);
+    wW.position.set(-5.19, 0.21, 0);
     const wE = new THREE.Mesh(wallEWGeo, wallMat);
-    wE.position.set(5.05, 0.16, 0);
+    wE.position.set(5.19, 0.21, 0);
+    [wN, wS, wW, wE].forEach((wl) => {
+      wl.castShadow = !isSoftwareGl;
+      wl.receiveShadow = !isSoftwareGl;
+    });
     scene.add(wN, wS, wW, wE);
 
     // Track Style Visuals (Oval, Figure-8, Slalom, Maze guide)
@@ -336,54 +410,22 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
     const trailLine = new THREE.Line(trailGeo, trailMat);
     scene.add(trailLine);
 
-    // Rover / Autonomous Chassis Group
-    const roverGroup = new THREE.Group();
-    const chassisGeo = new THREE.BoxGeometry(0.64, 0.12, 0.44);
-    const chassisMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.25 });
-    const chassis = new THREE.Mesh(chassisGeo, chassisMat);
-    chassis.position.y = 0.14;
-    chassis.castShadow = true;
-    roverGroup.add(chassis);
-
-    const wheelGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.06, 18);
-    wheelGeo.rotateX(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 });
-    for (const [wx, wz] of [
-      [-0.18, -0.25],
-      [0.18, -0.25],
-      [-0.18, 0.25],
-      [0.18, 0.25],
-    ]) {
-      const wMesh = new THREE.Mesh(wheelGeo, wheelMat);
-      wMesh.position.set(wx, 0.11, wz);
-      wMesh.castShadow = true;
-      roverGroup.add(wMesh);
-    }
-
-    // Headlight beam indicator
-    const headLampGeo = new THREE.BoxGeometry(0.06, 0.06, 0.26);
-    const headLampMat = new THREE.MeshStandardMaterial({
-      color: 0xfef08a,
-      emissive: 0xfacc15,
-      emissiveIntensity: 0.2,
+    // Composite ESP32 4WD Acrylic Robot Car (ported from RobotCarLab, facing +X forward)
+    const robotCar = buildRobotCar3D({
+      maxAniso,
+      castShadow: !isSoftwareGl,
+      receiveShadow: !isSoftwareGl,
+      showRadarCone: true,
+      scale: 0.62,
+      forwardYawOffset: -Math.PI / 2,
+      sharedShadowTex: shadowTex,
     });
-    const headLamp = new THREE.Mesh(headLampGeo, headLampMat);
-    headLamp.position.set(0.32, 0.18, 0);
-    roverGroup.add(headLamp);
-
-    // HC-SR04 Ultrasonic Cone Indicator
-    const sonarGeo = new THREE.ConeGeometry(0.28, 1.4, 16, 1, true);
-    sonarGeo.rotateZ(-Math.PI / 2);
-    sonarGeo.translate(0.95, 0.22, 0);
-    const sonarMat = new THREE.MeshBasicMaterial({
-      color: 0x22d3ee,
-      transparent: true,
-      opacity: 0.22,
-      wireframe: true,
-    });
-    const sonarCone = new THREE.Mesh(sonarGeo, sonarMat);
-    roverGroup.add(sonarCone);
+    const roverGroup = robotCar.root;
     scene.add(roverGroup);
+
+    let prevBotX = worldRef.current.botX;
+    let prevBotZ = worldRef.current.botZ;
+    let prevBotHeading = worldRef.current.botHeadingRad;
 
     // Greenhouse Planter & RFID Doorway & Flame Beacon & Gas Cloud
     const soilGeo = new THREE.BoxGeometry(1.6, 0.28, 1.1);
@@ -435,7 +477,10 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
     const obsGroup = new THREE.Group();
     const goalGroup = new THREE.Group();
     scene.add(obsGroup, goalGroup);
-    const obsMeshes = new Map<string, { group: THREE.Group; box: THREE.Mesh; cap?: THREE.Mesh }>();
+    const obsMeshes = new Map<
+      string,
+      { group: THREE.Group; box: THREE.Mesh; cap?: THREE.Mesh; shadow: THREE.Mesh; tex: THREE.Texture }
+    >();
     const goalMeshes = new Map<string, { group: THREE.Group; ring: THREE.Mesh; beam: THREE.Mesh }>();
 
     // Reusable scratch vectors for camera tracking (zero GC allocations per frame)
@@ -547,27 +592,59 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
       // Sync night/day & active studio theme background + arena surface
       if (w.nightMode) {
         (scene.background as THREE.Color).setHex(0x030712);
-        floorMat.color.setHex(0x0f172a);
-        wallMat.color.setHex(0x1e293b);
+        if (scene.fog instanceof THREE.Fog) scene.fog.color.setHex(0x030712);
+        outerFloorMat.color.setHex(0x050a14);
+        floorMat.color.setHex(0x475569);
+        wallMat.color.setHex(0x475569);
         hemi.intensity = 0.28;
         sun.intensity = 0.3;
+        rimFill.intensity = 0.16;
+      } else if (isLight) {
+        (scene.background as THREE.Color).set('#F6F1E5');
+        if (scene.fog instanceof THREE.Fog) scene.fog.color.set('#F6F1E5');
+        outerFloorMat.color.set('#EFE8D8');
+        floorMat.color.setHex(0xffffff);
+        wallMat.color.setHex(0xffffff);
+        hemi.intensity = 0.96;
+        sun.intensity = 1.55;
+        rimFill.intensity = 0.45;
       } else {
         (scene.background as THREE.Color).set(t.viewportBgHex);
-        floorMat.color.set(t.panelBgHex).lerp(new THREE.Color(t.viewportBgHex), isLight ? 0.25 : 0.45);
-        wallMat.color.setHex(isLight ? 0x94a3b8 : 0x334155);
-        hemi.intensity = isLight ? 1.15 : 0.9;
-        sun.intensity = 1.35;
+        if (scene.fog instanceof THREE.Fog) scene.fog.color.set(t.viewportBgHex);
+        outerFloorMat.color.set(t.viewportBgHex).lerp(new THREE.Color('#1E293B'), 0.35);
+        floorMat.color.setHex(0xd8efe4);
+        wallMat.color.setHex(0xd6c3a5);
+        hemi.intensity = 0.88;
+        sun.intensity = 1.48;
+        rimFill.intensity = 0.45;
       }
 
-      // Sync Rover Pose & Headlights & Ultrasonic Cone
+      // Sync Composite Robot Car Pose, Wheel Spin, Headlights & Ultrasonic Turret/Cone
       roverGroup.visible =
         w.scenario === 'line_follower' || w.scenario === 'obstacle_rover' || w.scenario === 'traffic_light';
       roverGroup.position.set(w.botX, 0, w.botZ);
       roverGroup.rotation.y = -w.botHeadingRad;
-      headLampMat.emissiveIntensity = w.nightMode ? 2.0 : 0.25;
-      sonarMat.color.setHex(w.measuredDistanceCm < 35 ? 0xf97316 : 0x22d3ee);
-      const coneScale = Math.max(0.25, Math.min(1.6, w.measuredDistanceCm / 150));
-      sonarCone.scale.set(coneScale, 1, 1);
+
+      const dx = w.botX - prevBotX;
+      const dz = w.botZ - prevBotZ;
+      const fwdDelta = (dx * Math.cos(w.botHeadingRad) + dz * Math.sin(w.botHeadingRad)) / 0.62;
+      let turnDelta = w.botHeadingRad - prevBotHeading;
+      if (turnDelta > Math.PI) turnDelta -= Math.PI * 2;
+      if (turnDelta < -Math.PI) turnDelta += Math.PI * 2;
+      robotCar.spinWheels(fwdDelta, turnDelta * 0.45);
+      prevBotX = w.botX;
+      prevBotZ = w.botZ;
+      prevBotHeading = w.botHeadingRad;
+
+      robotCar.setNightLights(w.nightMode);
+      robotCar.setSonarReading(w.measuredDistanceCm);
+      robotCar.statusLedMat.color.set(w.measuredDistanceCm < 35 ? '#EF4444' : '#10B981');
+      robotCar.statusLedMat.emissive.set(w.measuredDistanceCm < 35 ? '#EF4444' : '#10B981');
+      if (w.measuredDistanceCm < 50) {
+        robotCar.turretGroup.rotation.y = Math.sin(performance.now() * 0.0055) * 0.55;
+      } else {
+        robotCar.turretGroup.rotation.y *= 0.88;
+      }
 
       // Sync Rover Trail Path
       const pts = w.trailPoints;
@@ -601,13 +678,16 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
       trafficGroup.visible = w.scenario === 'traffic_light';
       lampMat.emissiveIntensity = litLed ? 1.6 : 0.1;
 
-      // Sync Obstacles
+      // Sync Obstacles (corrugated cardboard texture + bump relief + soft contact shadow)
       const activeObsIds = new Set(w.obstacles.map((o) => o.id));
       for (const [id, entry] of obsMeshes.entries()) {
         if (!activeObsIds.has(id)) {
           obsGroup.remove(entry.group);
           entry.box.geometry.dispose();
           (entry.box.material as THREE.Material).dispose();
+          entry.shadow.geometry.dispose();
+          (entry.shadow.material as THREE.Material).dispose();
+          entry.tex.dispose();
           if (entry.cap) {
             entry.cap.geometry.dispose();
             (entry.cap.material as THREE.Material).dispose();
@@ -620,13 +700,35 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
         if (!entry) {
           const g = new THREE.Group();
           g.userData = { obsId: o.id };
+          const tex = createBoxTexture(o.color, maxAniso);
           const box = new THREE.Mesh(
             new THREE.BoxGeometry(o.w, o.h, o.d),
-            new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.45 })
+            new THREE.MeshStandardMaterial({
+              map: tex,
+              bumpMap: boxBump,
+              bumpScale: 0.022,
+              roughness: 0.88,
+              metalness: 0.01,
+            })
           );
-          box.castShadow = true;
+          box.castShadow = !isSoftwareGl;
+          box.receiveShadow = !isSoftwareGl;
           box.position.y = o.h / 2;
           g.add(box);
+
+          const shadow = new THREE.Mesh(
+            new THREE.PlaneGeometry(o.w + 0.55, o.d + 0.55),
+            new THREE.MeshBasicMaterial({
+              map: shadowTex,
+              transparent: true,
+              opacity: 0.52,
+              depthWrite: false,
+            })
+          );
+          shadow.rotation.x = -Math.PI / 2;
+          shadow.position.y = 0.006;
+          g.add(shadow);
+
           let cap: THREE.Mesh | undefined;
           if (o.moving) {
             cap = new THREE.Mesh(
@@ -637,7 +739,7 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
             g.add(cap);
           }
           obsGroup.add(g);
-          entry = { group: g, box, cap };
+          entry = { group: g, box, cap, shadow, tex };
           obsMeshes.set(o.id, entry);
         }
         entry.group.position.set(o.x, 0, o.z);
@@ -727,6 +829,9 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
       controls.dispose();
+      robotCar.dispose();
+      outerFloorGeo.dispose();
+      outerFloorMat.dispose();
       floorGeo.dispose();
       floorMat.dispose();
       wallNSGeo.dispose();
@@ -739,14 +844,6 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
       trackSlalomLineMat.dispose();
       trailGeo.dispose();
       trailMat.dispose();
-      chassisGeo.dispose();
-      chassisMat.dispose();
-      wheelGeo.dispose();
-      wheelMat.dispose();
-      headLampGeo.dispose();
-      headLampMat.dispose();
-      sonarGeo.dispose();
-      sonarMat.dispose();
       soilGeo.dispose();
       soilMat.dispose();
       doorGeo.dispose();
@@ -762,6 +859,9 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
       for (const entry of obsMeshes.values()) {
         entry.box.geometry.dispose();
         (entry.box.material as THREE.Material).dispose();
+        entry.shadow.geometry.dispose();
+        (entry.shadow.material as THREE.Material).dispose();
+        entry.tex.dispose();
         if (entry.cap) {
           entry.cap.geometry.dispose();
           (entry.cap.material as THREE.Material).dispose();
@@ -773,6 +873,11 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
         entry.beam.geometry.dispose();
         (entry.beam.material as THREE.Material).dispose();
       }
+      arenaTex.dispose();
+      woodTex.dispose();
+      woodBump.dispose();
+      boxBump.dispose();
+      shadowTex.dispose();
       envTarget.dispose();
       gridRef.current?.dispose();
       renderer.dispose();
@@ -792,6 +897,15 @@ export const AiArena3DView: React.FC<AiArena3DViewProps> = ({
     }
     const nextGrid = new THREE.GridHelper(10, 20, accentHex, gridLineHex);
     nextGrid.position.y = 0.004;
+    if (Array.isArray(nextGrid.material)) {
+      nextGrid.material.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.22;
+      });
+    } else {
+      nextGrid.material.transparent = true;
+      nextGrid.material.opacity = 0.22;
+    }
     gridRef.current = nextGrid;
     scene.add(nextGrid);
   }, [accentHex, gridLineHex]);

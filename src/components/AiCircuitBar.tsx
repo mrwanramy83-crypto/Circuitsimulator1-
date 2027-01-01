@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { AlertCircle, Check, Loader2, Sparkles, Wand2, X } from 'lucide-react';
+import { AlertCircle, Check, Layers, Loader2, Sparkles, Wand2, X } from 'lucide-react';
 import { ProtoBoardConfig } from '../types/circuit';
+import { StudioLang } from '../types/studio';
 
 export interface AiGeneratedComponentSpec {
   type: string;
@@ -30,9 +31,11 @@ export interface AiGeneratedCircuitPayload {
 
 interface AiCircuitBarProps {
   open: boolean;
+  lang?: StudioLang;
   protoConfig?: ProtoBoardConfig;
   occupiedHoles: string[];
   onApplyCircuit: (payload: AiGeneratedCircuitPayload, replaceExisting: boolean) => void;
+  onOpenFullBuilder?: (prompt: string) => void;
   onClose: () => void;
 }
 
@@ -45,11 +48,14 @@ const EXAMPLE_PROMPTS = [
 
 export const AiCircuitBar: React.FC<AiCircuitBarProps> = ({
   open,
+  lang = 'en',
   protoConfig,
   occupiedHoles,
   onApplyCircuit,
+  onOpenFullBuilder,
   onClose,
 }) => {
+  const isAr = lang === 'ar';
   const [prompt, setPrompt] = useState('');
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -100,7 +106,17 @@ export const AiCircuitBar: React.FC<AiCircuitBarProps> = ({
           <Sparkles className="w-4 h-4 text-cyan-400" />
           <span>AI Text-to-Circuit Builder</span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {onOpenFullBuilder && (
+            <button
+              type="button"
+              onClick={() => onOpenFullBuilder(prompt.trim())}
+              className="px-2 py-1 rounded-lg studio-elevated border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <Layers className="w-3 h-3 text-[var(--accent-primary)]" />
+              <span>{isAr ? 'المُنشئ الكامل' : 'Full Builder'}</span>
+            </button>
+          )}
           <label className="flex items-center gap-1.5 text-[11px] opacity-85 cursor-pointer select-none">
             <input
               type="checkbox"

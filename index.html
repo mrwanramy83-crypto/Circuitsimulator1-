@@ -1,27 +1,95 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="ar" dir="rtl" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>ProtoLab Circuit Studio</title>
-    <meta name="description" content="Interactive 2D/3D Breadboard & Digital Electronics Circuit Simulator with Real-Time Logic, Oscilloscope, Virtual Multimeter Probe, and Circuit Challenges." />
-    <meta property="og:title" content="ProtoLab Circuit Studio" />
-    <meta property="og:description" content="Interactive 2D/3D Breadboard & Digital Electronics Circuit Simulator with Real-Time Logic, Oscilloscope, Virtual Multimeter Probe, and Circuit Challenges." />
+    <title>مارو لاب — مختبر إلكترونيات وأردوينو وروبوتكس 3D</title>
+    <meta name="description" content="صمّم وجرّب دوائر Breadboard وArduino وESP32 وPCB ثلاثية الأبعاد مع راسم إشارة ومهام تفاعلية بالعربية والإنجليزية داخل مارو لاب." />
+    <meta name="keywords" content="مارو لاب, Maro Lab, محاكي إلكترونيات, أردوينو اونلاين, ESP32, Breadboard 3D, Arduino simulator, PCB CAD" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="application-name" content="Maro Lab — مارو لاب" />
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="مارو لاب — Maro Lab" />
+    <meta property="og:locale" content="ar_EG" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="مارو لاب — مختبر إلكترونيات وأردوينو وروبوتكس 3D" />
+    <meta property="og:description" content="صمّم وجرّب دوائر Breadboard وArduino وESP32 وPCB ثلاثية الأبعاد مع راسم إشارة ومهام تفاعلية بالعربية والإنجليزية داخل مارو لاب." />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0B0F17" />
+    <meta name="twitter:title" content="مارو لاب — مختبر إلكترونيات وأردوينو وروبوتكس 3D" />
+    <meta name="twitter:description" content="صمّم وجرّب دوائر Breadboard وArduino وESP32 وPCB ثلاثية الأبعاد مع راسم إشارة ومهام تفاعلية بالعربية والإنجليزية داخل مارو لاب." />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
+    <meta name="theme-color" content="#0C0D11" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="ProtoLab" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <meta name="apple-mobile-web-app-title" content="مارو لاب" />
+    <script id="maro-jsonld" type="application/ld+json">
+      {"@context":"https://schema.org","@graph":[{"@type":"WebApplication","name":"Maro Lab — مارو لاب","alternateName":["مارو لاب","Maro Lab","ProtoLab Circuit Studio"],"applicationCategory":"EducationalApplication","operatingSystem":"All","inLanguage":["ar","en"],"description":"صمّم وجرّب دوائر Breadboard وArduino وESP32 وPCB ثلاثية الأبعاد مع راسم إشارة ومهام تفاعلية بالعربية والإنجليزية داخل مارو لاب.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}]}
+    </script>
+    <link rel="icon" href="/favicon.ico?v=cat2" sizes="any" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=cat2" />
+    <link rel="shortcut icon" type="image/png" href="/cat-face-icon.png?v=cat2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=cat2" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
   </head>
-  <body class="bg-[#0F1117] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200 overflow-hidden">
+  <body class="bg-[#0C0D11] text-[#F3FAFB] antialiased selection:bg-[var(--accent-primary)]/25 overflow-hidden" style="background:#0C0D11;color:#F3FAFB;">
     <div id="root"></div>
+    <script>
+      (function () {
+        // Show any early JS/module error visibly instead of leaving a blank screen
+        function showBootError(msg) {
+          var root = document.getElementById('root');
+          if (!root || root.getAttribute('data-boot-err') === '1') return;
+          root.setAttribute('data-boot-err', '1');
+          var box = document.createElement('div');
+          box.setAttribute('dir', 'rtl');
+          box.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#0C0D11;color:#F3FAFB;padding:20px;font-family:Cairo,sans-serif;text-align:center;';
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:420px;width:100%;background:#12181D;border:1px solid #203942;border-radius:16px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.6);';
+          var h = document.createElement('h2');
+          h.style.cssText = 'margin:0 0 8px;font-size:15px;color:#1FD2E7;';
+          h.textContent = 'تعذّر تحميل التطبيق';
+          var p = document.createElement('p');
+          p.style.cssText = 'margin:0 0 14px;font-size:12px;color:#A2BCC3;word-break:break-word;direction:ltr;';
+          p.textContent = String(msg || 'Unknown boot error');
+          var btn = document.createElement('button');
+          btn.textContent = 'إعادة التحميل ومسح الكاش';
+          btn.style.cssText = 'background:#1FD2E7;color:#080A0D;border:0;border-radius:10px;padding:9px 16px;font-weight:700;font-size:12px;cursor:pointer;';
+          btn.onclick = function () {
+            try {
+              localStorage.removeItem('protolab_studio_profile_v3');
+              if ('caches' in window) caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k); }); });
+              if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); });
+            } catch (_) {}
+            setTimeout(function () { location.reload(); }, 150);
+          };
+          card.appendChild(h);
+          card.appendChild(p);
+          card.appendChild(btn);
+          box.appendChild(card);
+          document.body.appendChild(box);
+        }
+        function isNotMounted() {
+          var root = document.getElementById('root');
+          return !root || root.getAttribute('data-react-mounted') !== '1';
+        }
+        window.addEventListener('error', function (e) {
+          if (!isNotMounted()) return;
+          var msg = e && (e.message || (e.error && e.error.message));
+          if (!msg && e && e.target && e.target.tagName === 'SCRIPT') {
+            msg = 'Failed to load script: ' + (e.target.src || 'module');
+          }
+          if (msg) showBootError(msg);
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          if (!isNotMounted()) return;
+          showBootError(e && ((e.reason && e.reason.message) || String(e.reason)));
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
